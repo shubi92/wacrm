@@ -225,6 +225,23 @@ Paginated. Each message includes its `direction` (`inbound` /
 `content_*`. The conversation is verified to belong to your account
 first (`404` otherwise).
 
+An inbound photo, voice note, video or document has a `media_url` of
+the form `/api/whatsapp/media/{mediaId}`. That path is the dashboard's
+own (it needs a logged-in user); with a key, download the file from
+the endpoint below.
+
+### `GET /api/v1/media/{mediaId}`
+
+Download one inbound media file. Scope: `messages:read`. The response
+body is the file itself (not the JSON envelope), with its
+`Content-Type`; a `Range` header is honoured, so audio and video can be
+streamed. The file is fetched from WhatsApp with your account's own
+token, so an id from another business returns `404`. WhatsApp keeps
+inbound media for a limited time (about a week when measured in
+December 2026): an older id also returns `404`.
+Failures use the normal error envelope (`404 not_found`,
+`400 whatsapp_not_configured`, `502 media_unavailable`).
+
 ### `POST /api/v1/broadcasts`
 
 Launch a template broadcast to a list of recipients. Scope:
