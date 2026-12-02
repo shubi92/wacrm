@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption'
 import {
   inboundMedia,
+  inboundMediaId,
   inboundVoiceNote,
   parseMessageContent,
   type WhatsAppMessage,
@@ -14,6 +15,7 @@ import { runAutomationsForTrigger } from '@/lib/automations/engine'
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
+import { keepInboundMedia } from '@/lib/whatsapp/inbound-media'
 import {
   handleTemplateWebhookChange,
   isTemplateWebhookField,
@@ -683,6 +685,21 @@ async function processMessage(
     return
   }
 
+  // Keep our own copy of the customer's file: WhatsApp deletes it about
+  // a week after it arrives. Started only now, with the message row
+  // safely stored, and awaited at the end of this function so it runs
+  // beside the flow / bot work instead of delaying a reply. It never
+  // rejects: when the copy fails, the row's /api/whatsapp/media/<id>
+  // address goes on being served from Meta, exactly as before.
+  const keptMediaId = mediaUrl ? inboundMediaId(message) : undefined
+  const mediaKept = keptMediaId
+    ? keepInboundMedia(supabaseAdmin(), {
+        accountId,
+        mediaId: keptMediaId,
+        accessToken,
+      })
+    : null
+
   // Update conversation
   const { error: convError } = await supabaseAdmin()
     .from('conversations')
@@ -837,6 +854,8 @@ async function processMessage(
     // have to call back for the contact just to learn who replied.
     from: message.from,
   })
+
+  await mediaKept
 }
 
 

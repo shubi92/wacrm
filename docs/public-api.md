@@ -235,10 +235,12 @@ the endpoint below.
 Download one inbound media file. Scope: `messages:read`. The response
 body is the file itself (not the JSON envelope), with its
 `Content-Type`; a `Range` header is honoured, so audio and video can be
-streamed. The file is fetched from WhatsApp with your account's own
-token, so an id from another business returns `404`. WhatsApp keeps
-inbound media for a limited time (about a week when measured in
-December 2026): an older id also returns `404`.
+streamed. WhatsApp keeps inbound media for a limited time (about a
+week when measured in December 2026), so the CRM keeps its own copy of
+each file as the message arrives and serves that. A file from before
+the copies existed is fetched from WhatsApp with your account's own
+token while WhatsApp still has it, and returns `404` afterwards. An id
+from another business returns `404`.
 Failures use the normal error envelope (`404 not_found`,
 `400 whatsapp_not_configured`, `502 media_unavailable`).
 

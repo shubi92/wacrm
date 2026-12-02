@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { getMediaUrl, downloadMedia } from '@/lib/whatsapp/meta-api'
 import { decrypt } from '@/lib/whatsapp/encryption'
+import { MEDIA_ID, storedInboundMediaUrl } from '@/lib/whatsapp/inbound-media'
+import { supabaseAdmin } from '@/lib/ai/admin-client'
 
 export async function GET(
   request: Request,
@@ -10,7 +12,9 @@ export async function GET(
   try {
     const { mediaId } = await params
 
-    if (!mediaId) {
+    // Meta media ids are digits. Checked because the id goes into a
+    // Graph API URL and into a storage path.
+    if (!MEDIA_ID.test(mediaId)) {
       return NextResponse.json(
         { error: 'Media ID is required' },
         { status: 400 }
@@ -48,7 +52,21 @@ export async function GET(
       )
     }
 
-    // Fetch and decrypt WhatsApp config
+    // Our own copy first (kept by the webhook when the message arrived):
+    // WhatsApp deletes the file after about a week. The copy sits in a
+    // private bucket under this caller's own account, so the browser is
+    // sent to a link that stops working after an hour. Cached for less
+    // than that, so a cached redirect never points at a dead link.
+    const stored = await storedInboundMediaUrl(supabaseAdmin(), accountId, mediaId)
+    if (stored) {
+      return new Response(null, {
+        status: 302,
+        headers: { Location: stored, 'Cache-Control': 'private, max-age=3000' },
+      })
+    }
+
+    // No copy (an older message, or a copy that failed): ask Meta, which
+    // still has it for about a week. Fetch and decrypt WhatsApp config
     const { data: config, error: configError } = await supabase
       .from('whatsapp_config')
       .select('*')

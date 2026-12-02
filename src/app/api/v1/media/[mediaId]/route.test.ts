@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   configFor: [] as string[],
   token: 'enc-token' as string | null,
   getMediaUrl: vi.fn(),
+  stored: vi.fn(),
 }))
 
 vi.mock('@/lib/auth/api-context', () => ({
@@ -35,6 +36,11 @@ vi.mock('@/lib/auth/api-context', () => ({
 }))
 vi.mock('@/lib/whatsapp/encryption', () => ({ decrypt: (v: string) => `plain:${v}` }))
 vi.mock('@/lib/whatsapp/meta-api', () => ({ getMediaUrl: h.getMediaUrl }))
+vi.mock('@/lib/ai/admin-client', () => ({ supabaseAdmin: () => 'admin-db' }))
+vi.mock('@/lib/whatsapp/inbound-media', async (orig) => ({
+  ...(await orig<typeof import('@/lib/whatsapp/inbound-media')>()),
+  storedInboundMediaUrl: h.stored,
+}))
 
 import { GET } from './route'
 import { ApiError } from '@/lib/api/v1/respond'
@@ -49,6 +55,8 @@ beforeEach(() => {
   h.auth = null
   h.configFor.length = 0
   h.token = 'enc-token'
+  h.stored.mockReset()
+  h.stored.mockResolvedValue(null)
   h.getMediaUrl.mockReset()
   h.getMediaUrl.mockResolvedValue({ url: 'https://lookaside.example/file', mimeType: 'audio/ogg' })
   metaFetch.mockReset()
@@ -77,6 +85,29 @@ describe('GET /api/v1/media/{mediaId}', () => {
     expect(res.status).toBe(200)
     expect(res.headers.get('content-type')).toBe('audio/ogg')
     expect(res.headers.get('content-length')).toBe('4')
+    expect(await res.text()).toBe('OggS')
+  })
+
+  it('serves our own copy, under the key’s account, without asking Meta or needing a token', async () => {
+    h.stored.mockResolvedValue('https://storage.test/sign/account-acct-1/123?token=t')
+    h.token = null
+    const res = await get('123', { range: 'bytes=0-1' })
+    expect(h.stored).toHaveBeenCalledWith('admin-db', 'acct-1', '123')
+    expect(metaFetch.mock.calls[0][0]).toBe('https://storage.test/sign/account-acct-1/123?token=t')
+    // The link carries its own token: the WhatsApp token never goes to storage.
+    expect(metaFetch.mock.calls[0][1].headers).toEqual({ Range: 'bytes=0-1' })
+    expect(h.getMediaUrl).not.toHaveBeenCalled()
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('OggS')
+  })
+
+  it('asks Meta when storage will not hand our copy over', async () => {
+    h.stored.mockResolvedValue('https://storage.test/sign/account-acct-1/123?token=t')
+    metaFetch.mockResolvedValueOnce(new Response('gone', { status: 400 }))
+    const res = await get('123')
+    expect(h.getMediaUrl).toHaveBeenCalledWith({ mediaId: '123', accessToken: 'plain:enc-token' })
+    expect(metaFetch.mock.calls[1][0]).toBe('https://lookaside.example/file')
+    expect(res.status).toBe(200)
     expect(await res.text()).toBe('OggS')
   })
 
