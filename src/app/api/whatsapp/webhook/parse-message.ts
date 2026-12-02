@@ -68,6 +68,23 @@ export function inboundMedia(message: WhatsAppMessage): InboundMedia | undefined
   return { kind, caption: message[kind]?.caption?.trim() || undefined }
 }
 
+/**
+ * The Meta media id of the file this inbound carries (photo, video,
+ * document, voice note or sticker), for keeping our own copy of it.
+ */
+export function inboundMediaId(message: WhatsAppMessage): string | undefined {
+  switch (message.type) {
+    case 'image':
+    case 'video':
+    case 'document':
+    case 'audio':
+    case 'sticker':
+      return message[message.type]?.id
+    default:
+      return undefined
+  }
+}
+
 export async function parseMessageContent(
   message: WhatsAppMessage,
   accessToken: string
