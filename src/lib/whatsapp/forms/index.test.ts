@@ -120,6 +120,7 @@ describe('BOT_FORMS', () => {
         customer_name: 'Noura',
         area: 'Riyadh, Al Malqa → Riyadh, Al Yasmin',
         preferred_date: DATE,
+        district: null, date: null, time: null, options: null, read_back: false,
       },
     })
     expect(submission.lead.details).toEqual(rows.map((r) => ({ question: r.label, answer: r.value })))

@@ -32,8 +32,29 @@ describe('buildSystemPrompt — ready customers', () => {
 
   it('carries only the mechanism, no per-service question script', () => {
     const prompt = buildSystemPrompt({ userPrompt: null, mode: 'auto_reply' })
-    expect(prompt).not.toMatch(/split/i)
+    // Only as a value of "ac_type", never as a question to ask.
+    expect(prompt.match(/split/gi)).toEqual(['split'])
     expect(prompt).not.toMatch(/btu/i)
+  })
+})
+
+describe('buildSystemPrompt — exact dates', () => {
+  const dates = (iso: string, mode: 'auto_reply' | 'draft' = 'auto_reply') =>
+    buildSystemPrompt({ userPrompt: null, mode, now: new Date(iso) }).match(/Dates\..*/)?.[0]
+
+  it('gives today and the next 14 days, weekday and date', () => {
+    expect(dates('2026-12-16T09:00:00Z')).toBe(
+      'Dates. Today is Wednesday 2026-12-16. The next 14 days: Thursday 2026-12-17, Friday 2026-12-18, Saturday 2026-12-19, Sunday 2026-12-20, Monday 2026-12-21, Tuesday 2026-12-22, Wednesday 2026-12-23, Thursday 2026-12-24, Friday 2026-12-25, Saturday 2026-12-26, Sunday 2026-12-27, Monday 2026-12-28, Tuesday 2026-12-29, Wednesday 2026-12-30. Take the exact date of "tomorrow" or "Friday" from this list.',
+    )
+  })
+
+  it('turns the day at midnight in Riyadh (21:00 UTC), not in UTC', () => {
+    expect(dates('2026-12-31T20:59:59Z')).toContain('Today is Thursday 2026-12-31. The next 14 days: Friday 2027-01-01,')
+    expect(dates('2026-12-31T21:00:00Z')).toContain('Today is Friday 2027-01-01. The next 14 days: Saturday 2027-01-02,')
+  })
+
+  it('is not in a draft', () => {
+    expect(dates('2026-12-16T09:00:00Z', 'draft')).toBeUndefined()
   })
 })
 

@@ -46,6 +46,7 @@ export async function generateReply(args: GenerateArgs): Promise<GenerateResult>
         status: 400,
       })
   }
+  const lastBotMessage = args.messages.findLast((m) => m.role === 'assistant')?.content
   // One time budget for the whole turn, second try included.
   const deadline = Date.now() + aiRequestTimeoutMs()
   const attempt = async (prompt: string, spent: AiUsage | null) => {
@@ -56,7 +57,7 @@ export async function generateReply(args: GenerateArgs): Promise<GenerateResult>
       messages,
       timeoutMs: Math.max(1, deadline - Date.now()),
     })
-    return parseGeneration(text, addUsage(spent, usage))
+    return parseGeneration(text, addUsage(spent, usage), lastBotMessage)
   }
 
   const first = await attempt(systemPrompt, null)
@@ -99,11 +100,13 @@ function addUsage(a: AiUsage | null, b: AiUsage | null): AiUsage | null {
  * is never part of the customer-visible text. `[[FORM:name]]` asks for a
  * form to go out with the reply (`form`). `usage` is passed straight
  * through (null when the provider didn't report it); `raw` is the output
- * untouched, for diagnostics.
+ * untouched, for diagnostics. `lastBotMessage` is the message the
+ * customer was answering, to check the lead's `read_back` against.
  */
 export function parseGeneration(
   raw: string,
   usage: AiUsage | null = null,
+  lastBotMessage?: string,
 ): GenerateResult {
   // Lead blocks are swapped for a marker first, so text inside one can
   // never pose as the reply or the handoff marker.
@@ -115,7 +118,7 @@ export function parseGeneration(
   const signals = tagged ? body + tail : masked
   // A complete, valid lead block counts wherever the model put it (some
   // write it before the reply); a bare mention of the tag does not.
-  const parsed = parseLeadBlock(raw)
+  const parsed = parseLeadBlock(raw, lastBotMessage)
   const lead = parsed?.lead ?? null
   const ready = parsed?.ready ?? false
   // A block where it counts that we could not read: the model meant to

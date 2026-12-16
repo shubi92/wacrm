@@ -17,6 +17,11 @@ const LEAD: HandoffLead = {
   customer_name: 'أحمد',
   area: 'الرياض - حي النرجس',
   preferred_date: 'يوم الخميس العصر',
+  district: 'النرجس',
+  date: '2026-12-17',
+  time: '16:00',
+  options: { units: 3, ac_type: 'split' },
+  read_back: false,
 }
 
 const block = (value: unknown) => `<lead>${JSON.stringify(value)}</lead>`
@@ -229,9 +234,111 @@ describe('parseLeadBlock — the "said yes" flag', () => {
 
   it('a yes with nothing else collected still gives a lead, so customer_ready never travels without one', () => {
     expect(parseLeadBlock(block({ ready: true }))).toEqual({
-      lead: { service: 'other', details: [], quoted_price_sar: null, customer_name: null, area: null, preferred_date: null },
+      lead: { service: 'other', details: [], quoted_price_sar: null, customer_name: null, area: null, preferred_date: null, district: null, date: null, time: null, options: null, read_back: false },
       ready: true,
     })
     expect(parseLeadBlock(block({ ready: false }))).toBeNull()
+  })
+})
+
+describe('parseLeadBlock — exact booking details', () => {
+  it('reads missing keys as null, so a block in the old shape still works', () => {
+    expect(leadOf(block({ service: 'pest_control' }))).toEqual({
+      service: 'pest_control', details: [], quoted_price_sar: null, customer_name: null, area: null, preferred_date: null,
+      district: null, date: null, time: null, options: null, read_back: false,
+    })
+  })
+
+  it('one exact detail is enough to be a lead; options that are all "no" are not', () => {
+    expect(leadOf(block({ date: '2026-12-17' }))?.date).toBe('2026-12-17')
+    expect(leadOf(block({ options: { company: true } }))?.options).toEqual({ company: true })
+    expect(leadOf(block({ options: { company: false, extras: false } }))).toBeNull()
+  })
+
+  it.each([[' النرجس ', 'النرجس'], ['', null], [7, null], [true, null], [['النرجس'], null], [null, null]])(
+    'reads district %j as %j',
+    (given, expected) => expect(leadOf(block({ ...LEAD, district: given }))?.district).toBe(expected),
+  )
+
+  it.each([
+    ['2026-12-17', '2026-12-17'],
+    ['2028-02-29', '2028-02-29'],
+    ['2026-02-29', null],
+    ['2026-02-30', null],
+    ['2026-13-01', null],
+    ['2026-12-17T10:00', null],
+    ['17-12-2026', null],
+    ['2026-1-5', null],
+    ['الخميس', null],
+    [20261217, null],
+    [null, null],
+  ])('reads date %j as %j', (given, expected) => {
+    expect(leadOf(block({ ...LEAD, date: given }))?.date).toBe(expected)
+  })
+
+  it.each([
+    ['16:00', '16:00'],
+    ['00:00', '00:00'],
+    ['23:59', '23:59'],
+    ['24:00', null],
+    ['9:00', null],
+    ['16:60', null],
+    ['4 PM', null],
+    ['16:00-18:00', null],
+    [16, null],
+    [null, null],
+  ])('reads time %j as %j', (given, expected) => {
+    expect(leadOf(block({ ...LEAD, time: given }))?.time).toBe(expected)
+  })
+
+  it.each([
+    ['pest_control', { place: 'villa', rodents: true, odorless: false }, { place: 'villa', rodents: true, odorless: false }],
+    ['pest_control', { place: 'palace', rodents: 'yes', odorless: 1, company: null }, null],
+    ['pest_control', { place: 'floor', units: 3, ac_type: 'split', floor: 2 }, { place: 'floor' }],
+    ['ac_cleaning', { units: 100, ac_type: 'mixed', place: 'villa' }, { units: 100, ac_type: 'mixed' }],
+    ['ac_cleaning', { units: 0 }, null],
+    ['ac_cleaning', { units: 101 }, null],
+    ['ac_cleaning', { units: 2.5, ac_type: 'SPLIT' }, null],
+    ['ac_cleaning', { units: '3' }, null],
+    ['villa_cleaning', { company: true, extras: false, place: 'villa' }, { company: true, extras: false }],
+    ['ac_cleaning', {}, null],
+    ['ac_cleaning', ['split'], null],
+    ['ac_cleaning', 'split', null],
+    ['ac_cleaning', null, null],
+  ])('%s: reads options %j as %j', (service, given, expected) => {
+    expect(leadOf(block({ ...LEAD, service, options: given }))?.options).toEqual(expected)
+  })
+})
+
+describe('parseLeadBlock — read_back', () => {
+  const said = (over: object, lastBotMessage?: string) =>
+    parseLeadBlock(block({ ...LEAD, ready: true, read_back: true, ...over }), lastBotMessage)?.lead.read_back
+  const READ_BACK = 'تنظيف ٣ مكيفات سبليت، الخميس 17/12 الساعة 4 العصر، حي النرجس، بسعر 300 ريال. أأكد؟'
+
+  it.each([
+    [300, READ_BACK],
+    [300, 'السعر ٣٠٠ ريال'],
+    [300, 'السعر ۳۰۰ ريال'],
+    [300, 'Total 300.00 SAR.'],
+    [1200, 'Total: 1,200 SAR'],
+    [1200, 'السعر ١٬٢٠٠ ريال'],
+    [1200, 'SAR1200'],
+    [299.5, 'السعر ٢٩٩٫٥ ريال'],
+  ])('is true when the bot\'s last message names the price (%j in %j)', (price, message) => {
+    expect(said({ quoted_price_sar: price }, message)).toBe(true)
+  })
+
+  it.each([
+    ['the price is not in it', {}, 'نحجز لك الخميس الساعة 4 في النرجس؟'],
+    ['only another number contains it', {}, 'السعر 1300 ريال، 3000 نقطة، 300.5'],
+    ['two numbers only join up to it', { quoted_price_sar: 1200 }, 'الوحدات 1, 200 ريال'],
+    ['there is no bot message', {}, undefined],
+    ['no price was quoted', { quoted_price_sar: null }, READ_BACK],
+    ['the customer is not ready', { ready: false }, READ_BACK],
+    ['the model says no', { read_back: false }, READ_BACK],
+    ['the model is vague', { read_back: 'yes' }, READ_BACK],
+    ['the model leaves it out', { read_back: undefined }, READ_BACK],
+  ])('is false when %s', (_why, over, message) => {
+    expect(said(over, message)).toBe(false)
   })
 })
