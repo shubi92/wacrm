@@ -1008,6 +1008,13 @@ async function stillOursToAnswer(
  * agent, so the `assigned_agent_id` gate can't see them. A read error
  * also counts as active (under-reply rather than over-reply).
  *
+ * A template nobody typed (no sender) does not count: a location request
+ * or an arrival notice is not a conversation, and it used to silence the
+ * bot for a day with every booked customer. The bot reads it instead
+ * (see `buildConversationContext`). Automatic plain text still counts: it
+ * is the other system's own exchange, e.g. the CRM asking what went
+ * wrong after a low rating, and the answer belongs to that system.
+ *
  * Broadcasts don't write `messages` rows, so a reply to a recent
  * broadcast stays eligible — deliberately: that's a fresh inquiry.
  *
@@ -1030,6 +1037,7 @@ async function othersActiveOnThread(
     .eq('conversation_id', conversationId)
     .in('sender_type', ['agent', 'bot'])
     .eq('ai_generated', false)
+    .or('content_type.neq.template,sender_id.not.is.null')
     .gte('created_at', since)
     .limit(1)
   return !!error || (data?.length ?? 0) > 0
