@@ -12,6 +12,7 @@ vi.mock('@/lib/webhooks/ssrf', () => ({
 }));
 
 import { dispatchWebhookEvent, MAX_CONSECUTIVE_FAILURES } from './deliver';
+import { WEBHOOK_EVENTS, type WebhookEvent } from './events';
 import { isDeliverableUrl } from './ssrf';
 
 interface Row {
@@ -121,6 +122,64 @@ describe('dispatchWebhookEvent', () => {
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(calls.rpcs[0].name).toBe('record_webhook_failure');
+  });
+
+  describe('a hand-off is tried up to 3 times', () => {
+    const handOff = async (fetchMock: ReturnType<typeof vi.fn>, event: WebhookEvent = 'conversation.handed_off') => {
+      vi.useFakeTimers();
+      try {
+        vi.stubGlobal('fetch', fetchMock);
+        const calls = emptyCalls();
+        const started = Date.now();
+        const done = dispatchWebhookEvent(
+          makeDb([{ id: 'd', url: 'https://d.test/hook', secret: 's4' }], calls),
+          'acct-1',
+          event,
+          { x: 1 }
+        );
+        await vi.runAllTimersAsync();
+        await done;
+        return { calls, waited: Date.now() - started };
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+    const down = { ok: false, status: 503 } as Response;
+    const ok = { ok: true, status: 200 } as Response;
+
+    it('fails twice, then succeeds: same body and id each time, counted as a success', async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(down).mockRejectedValueOnce(new Error('timeout')).mockResolvedValue(ok);
+      const { calls, waited } = await handOff(fetchMock);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(new Set(fetchMock.mock.calls.map(([, opts]) => opts.body)).size).toBe(1);
+      expect(waited).toBe(4000);
+      expect(calls.rpcs).toHaveLength(0);
+      expect(calls.updates).toMatchObject([{ id: 'd', payload: { failure_count: 0 } }]);
+    });
+
+    it('fails three times: gives up and counts one failure', async () => {
+      const fetchMock = vi.fn().mockResolvedValue(down);
+      const { calls } = await handOff(fetchMock);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(calls.rpcs.map((r) => r.name)).toEqual(['record_webhook_failure']);
+      expect(calls.updates).toHaveLength(0);
+    });
+
+    it('checks the target again before every attempt', async () => {
+      vi.mocked(isDeliverableUrl).mockResolvedValueOnce(true).mockResolvedValue(false);
+      const fetchMock = vi.fn().mockResolvedValue(down);
+      const { calls } = await handOff(fetchMock);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(calls.rpcs).toHaveLength(1);
+    });
+
+    it.each(WEBHOOK_EVENTS.filter((e) => e !== 'conversation.handed_off'))('%s stays a single attempt', async (event) => {
+      const fetchMock = vi.fn().mockResolvedValue(down);
+      const { calls, waited } = await handOff(fetchMock, event);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(waited).toBe(0);
+      expect(calls.rpcs).toHaveLength(1);
+    });
   });
 
   it('does nothing when no endpoints are subscribed', async () => {

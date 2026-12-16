@@ -910,6 +910,19 @@ describe('dispatchInboundToAiReply — conversation.handed_off webhook', () => {
     expect(h.dispatchWebhookEvent).not.toHaveBeenCalled()
   })
 
+  it('the goodbye does not wait for a slow delivery; the turn ends only after it', async () => {
+    h.generateReply.mockResolvedValue({ text: 'bye', handoff: true, lead: LEAD, ready: true, leadUnreadable: false, tagged: true })
+    let delivered = () => {}
+    h.dispatchWebhookEvent.mockImplementation(() => new Promise<void>((resolve) => (delivered = resolve)))
+    let ended = false
+    const turn = dispatchInboundToAiReply(ARGS).then(() => (ended = true))
+    await vi.waitFor(() => expect(sentTexts()).toEqual(['bye']))
+    expect(h.dispatchWebhookEvent).toHaveBeenCalledTimes(1)
+    expect(ended).toBe(false)
+    delivered()
+    await turn
+  })
+
   it('still reports the handoff when sending the goodbye fails', async () => {
     h.generateReply.mockResolvedValue({ text: 'bye', handoff: true, lead: LEAD, ready: true, leadUnreadable: false, tagged: true })
     h.engineSendText.mockRejectedValue(new Error('Meta is down'))

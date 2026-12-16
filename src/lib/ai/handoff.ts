@@ -175,7 +175,10 @@ export function buildHandoffSummary(args: {
       lead.quoted_price_sar !== null && `quoted ${lead.quoted_price_sar} SAR`,
       lead.customer_name,
       lead.area,
+      lead.district,
       lead.preferred_date,
+      lead.date,
+      lead.time,
     ].filter(Boolean)
     base += ` ${ready ? 'Customer is ready' : 'Collected so far'}: ${facts.join(', ')}.`
   } else if (leadUnreadable) {

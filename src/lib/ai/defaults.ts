@@ -1,5 +1,5 @@
 import type { AiProvider } from './types'
-import { LEAD_SERVICES } from './lead'
+import { LEAD_AC_TYPES, LEAD_PLACES, LEAD_SERVICES } from './lead'
 import { BOT_FORMS, FORM_SENT_NOTE, mentionsForms } from '@/lib/whatsapp/forms'
 
 // ============================================================
@@ -65,6 +65,21 @@ export function aiContextMessageLimit(): number {
   return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : DEFAULT_CONTEXT_MESSAGE_LIMIT
 }
 
+/** Whose "today" the bot means.
+ *  ponytail: one time zone for every account; move it to the account if a
+ *  business in another time zone appears. */
+const BUSINESS_TIME_ZONE = 'Asia/Riyadh'
+
+/** Today and the 14 days after it, as "Wednesday 2026-12-16". */
+function comingDays(now: Date): string[] {
+  // Sweden writes dates as YYYY-MM-DD.
+  const today = Date.parse(new Intl.DateTimeFormat('sv-SE', { timeZone: BUSINESS_TIME_ZONE }).format(now))
+  return Array.from({ length: 15 }, (_, i) => {
+    const d = new Date(today + i * 24 * 60 * 60 * 1000)
+    return `${d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' })} ${d.toISOString().slice(0, 10)}`
+  })
+}
+
 /**
  * Build the system prompt shared by draft + auto-reply. The account's
  * own `system_prompt` (business context / persona / tone) is appended
@@ -84,8 +99,10 @@ export function buildSystemPrompt(args: {
    *  has taken it yet. Its note to the team, which says what was handed
    *  over. */
   handedOff?: string
+  /** Auto-reply only: the clock, for "today" and "tomorrow". */
+  now?: Date
 }): string {
-  const { userPrompt, mode, knowledge, resumed, handedOff } = args
+  const { userPrompt, mode, knowledge, resumed, handedOff, now = new Date() } = args
   const parts: string[] = [
     'You are a customer-messaging assistant for a business that uses a WhatsApp CRM. ' +
       'You are shown the recent WhatsApp conversation between the business (assistant) and a customer (user). ' +
@@ -100,6 +117,10 @@ export function buildSystemPrompt(args: {
     parts.push(
       `You are replying automatically with no human in the loop. If you cannot confidently and safely help — the customer explicitly asks for a human, is upset or complaining, or the request needs information you do not have — hand off: write one short, polite message telling the customer a team member will follow up, and end it with ${HANDOFF_SENTINEL} (inside the reply tags, like every message you write). A human agent will then take over. Prefer handing off over guessing.`,
     )
+    const [today, ...next] = comingDays(now)
+    parts.push(
+      `Dates. Today is ${today}. The next 14 days: ${next.join(', ')}. Take the exact date of "tomorrow" or "Friday" from this list.`,
+    )
     // The mechanism only. WHAT to ask for each service lives in the
     // account's own instructions (appended below), not in code.
     parts.push(
@@ -108,11 +129,19 @@ export function buildSystemPrompt(args: {
         `"service" (one of: ${LEAD_SERVICES.join(', ')}), ` +
         '"details" (a list of {"question": "...", "answer": "..."} pairs: each thing you asked or the business instructions required, with the customer\'s answer, in the customer\'s own language), ' +
         '"quoted_price_sar" (the price in SAR you actually quoted in this conversation, as a number, or null if you quoted none), ' +
-        '"customer_name", "area" (the city / district as the customer said it) and "preferred_date" (as the customer said it). ' +
+        '"customer_name", "area" (the city / district as the customer said it), "preferred_date" (as the customer said it), ' +
+        '"district" (the district alone), ' +
+        '"date" (YYYY-MM-DD) and "time" (the start, 24-hour HH:MM), each only once the customer settled on one exact day or start time, ' +
+        `"options" (an object with only the keys you know, or null: for pest_control "place" (${LEAD_PLACES.join(', ')}), "rodents" and "odorless" (true or false); ` +
+        `for ac_cleaning "units" (a whole number) and "ac_type" (${LEAD_AC_TYPES.join(', ')}); ` +
+        'for any service "company" (true if the job is for a company, school, government body or a contract) and "extras" (true if they asked for anything beyond the plain service: a discount, extra warranty months, a second service, a special request)) ' +
+        'and "read_back" (true or false, see below). ' +
         'Use null for anything the customer did not say — never guess or invent a value. ' +
         'Set "ready" to true only once the customer has clearly said yes: they accept a price you quoted, or — for a service you cannot price — they confirm they want to book or want a team member to contact them. Questions alone are never a yes; in every other handoff "ready" is false. ' +
         `A customer saying yes is itself a reason to hand off: do it exactly as described above (a short message ending with ${HANDOFF_SENTINEL} inside the reply tags), with "ready": true. ` +
-        'If the business instructions below list questions to ask for a service, ask them before treating the customer as ready. ' +
+        'If the business instructions below list questions to ask for a service, or tell you to read the booking back, do that before treating the customer as ready. ' +
+        'Set "read_back" to true only when "ready" is true and the customer\'s latest message is a clear yes to your own previous message, and that message listed the service, price, day, time and district; otherwise false. ' +
+        'Never say that a booking is confirmed or done: after a yes to such a message, tell the customer only, in their language, that the request was received and will be confirmed shortly. ' +
         'The <lead> block is read by software and never shown to the customer: never put it inside the reply tags, and never write one on a turn where you are not handing off.',
     )
   }

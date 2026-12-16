@@ -86,11 +86,23 @@ describe('buildHandoffSummary — ready customer', () => {
     customer_name: 'أحمد',
     area: 'الرياض - حي النرجس',
     preferred_date: 'يوم الخميس',
+    district: null,
+    date: null,
+    time: null,
+    options: null,
+    read_back: false,
   }
 
   it('leads the note with the service, quoted price, name, area and date', () => {
     expect(buildHandoffSummary({ messages, replyCount: 2, lead, ready: true })).toBe(
       '🤖 AI agent handed off after 2 replies. Customer is ready: kitchen bathroom cleaning, quoted 300 SAR, أحمد, الرياض - حي النرجس, يوم الخميس. Last customer message: “نعم، احجزوا لي”',
+    )
+  })
+
+  it('adds the district and the exact day and time when known', () => {
+    const exact = { ...lead, district: 'النرجس', date: '2026-12-17', time: '16:00' }
+    expect(buildHandoffSummary({ messages: [], replyCount: 2, lead: exact, ready: true })).toBe(
+      '🤖 AI agent handed off after 2 replies. Customer is ready: kitchen bathroom cleaning, quoted 300 SAR, أحمد, الرياض - حي النرجس, النرجس, يوم الخميس, 2026-12-17, 16:00.',
     )
   })
 
