@@ -497,7 +497,7 @@ describe('generateReply — Anthropic', () => {
     expect(res.text).toBe('')
   })
 
-  it('drops a leading assistant turn so the payload starts on the customer', async () => {
+  it('keeps a leading assistant turn behind a stand-in, so the payload starts on the customer', async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValue(okResponse({ content: [{ type: 'text', text: 'ok' }] }))
@@ -513,8 +513,8 @@ describe('generateReply — Anthropic', () => {
     })
 
     const body = JSON.parse(fetchMock.mock.calls[0][1].body)
-    expect(body.messages[0].role).toBe('user')
-    expect(body.messages).toHaveLength(1)
+    expect(body.messages.map((m: { role: string }) => m.role)).toEqual(['user', 'assistant', 'user'])
+    expect(body.messages[1].content).toContain('Welcome!')
   })
 })
 
