@@ -18,20 +18,19 @@ interface AnthropicResponse {
 
 /**
  * Anthropic's Messages API requires strictly alternating roles that
- * begin with `user`. Merge consecutive turns, then drop any leading
- * assistant turns (an agent greeting before the customer said anything)
- * so the transcript always starts on the customer. Guarantees a valid,
- * non-empty payload.
+ * begin with `user`. Merge consecutive turns; when the business wrote
+ * first (a location request, a greeting) a fixed line stands in for the
+ * customer's turn, so what they are answering is not lost. Guarantees a
+ * valid, non-empty payload.
  */
-function normalizeForAnthropic(messages: ChatMessage[]): ChatMessage[] {
+export function normalizeForAnthropic(messages: ChatMessage[]): ChatMessage[] {
   const merged = mergeConsecutive(messages)
-  while (merged.length > 0 && merged[0].role === 'assistant') {
-    merged.shift()
-  }
-  if (merged.length === 0) {
+  if (!merged.some((m) => m.role === 'user')) {
     return [{ role: 'user', content: '(The customer has not sent a message yet.)' }]
   }
-  return merged
+  return merged[0].role === 'assistant'
+    ? [{ role: 'user', content: '(The business wrote first.)' }, ...merged]
+    : merged
 }
 
 /**

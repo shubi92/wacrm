@@ -69,6 +69,20 @@ describe('buildConversationContext', () => {
     expect(out).toEqual([{ role: 'user', content: 'real' }])
   })
 
+  it('reads a template the business sent: the customer may be answering it', async () => {
+    const out = await buildConversationContext(
+      fakeDb([
+        { sender_type: 'customer', content_text: 'the blue house' },
+        { sender_type: 'agent', content_type: 'template', content_text: 'Please send your location' },
+      ]),
+      'conv-1',
+    )
+    expect(out).toEqual([
+      { role: 'assistant', content: 'Please send your location' },
+      { role: 'user', content: 'the blue house' },
+    ])
+  })
+
   it('reads voice notes too, and treats a transcribed one as customer text', async () => {
     // Audio rows carry their transcript in content_text (newest first).
     const rows = [
@@ -79,7 +93,7 @@ describe('buildConversationContext', () => {
       { sender_type: 'customer', content_type: 'audio', content_text: 'كم سعر التأشيرة؟' },
     ]
     const out = await buildConversationContext(fakeDb(rows), 'conv-1')
-    expect(inFilters).toEqual([['content_type', ['text', 'audio', 'interactive']]])
+    expect(inFilters).toEqual([['content_type', ['text', 'audio', 'interactive', 'template']]])
     // Untranscribed voice notes are excluded in the query, so they can't
     // crowd real messages out of the window.
     expect(notFilters).toEqual([['content_text', 'is', null]])

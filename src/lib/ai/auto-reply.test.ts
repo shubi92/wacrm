@@ -92,6 +92,7 @@ vi.mock('./admin-client', () => ({
           }
         const matches = (row: Record<string, unknown>) =>
           filters.every(([op, col, val]) => {
+            if (op === 'or') return orMatches(String(val), row)
             if (!(col in row)) return false // unknown column never matches
             if (op === 'eq') return row[col] === val
             if (op === 'in') return (val as unknown[]).includes(row[col])
@@ -102,6 +103,7 @@ vi.mock('./admin-client', () => ({
           select: () => chain,
           eq: record('eq'),
           in: record('in'),
+          or: (expr: string) => record('or')('', expr),
           gte: record('gte'),
           order: (col: string, opts?: { ascending?: boolean }) => {
             newestFirst = col === 'created_at' && opts?.ascending === false
@@ -187,6 +189,20 @@ const AR_WAIT = 'وصلت رسالتك 🌿 محادثتك الآن عند فر�
 const FORM_URL = 'https://app.example/form/' + 'a'.repeat(43)
 const sentTexts = () => h.engineSendText.mock.calls.map((c) => c[0].text)
 /** A `messages` row sent to the customer on this chat `hours` ago. */
+/** PostgREST's `or=(a.neq.x,b.not.is.null)`, the two operators used here.
+ *  A row in these tests is plain text with no sender unless it says so. */
+function orMatches(expr: string, row: Record<string, unknown>): boolean {
+  const r: Record<string, unknown> = { content_type: 'text', sender_id: null, ...row }
+  return expr.split(',').some((term) => {
+    const [col, ...rest] = term.split('.')
+    if (!(col in r)) throw new Error(`unknown column ${col}`)
+    const op = rest.join('.')
+    if (op === 'not.is.null') return r[col] !== null
+    if (op.startsWith('neq.')) return r[col] !== op.slice(4)
+    throw new Error(`unknown operator ${op}`)
+  })
+}
+
 const sentHoursAgo = (hours: number, overrides: Record<string, unknown> = {}) => ({
   conversation_id: 'conv-1',
   sender_type: 'bot',
@@ -366,6 +382,16 @@ describe('dispatchInboundToAiReply — eligibility gates', () => {
       h.state.messageRows = [msg]
       await dispatchInboundToAiReply(ARGS)
       expect(h.generateReply).not.toHaveBeenCalled()
+      expect(h.engineSendText).not.toHaveBeenCalled()
+    })
+
+    it('a template nobody typed does not silence it; one a person sent does', async () => {
+      h.state.messageRows = [row({ content_type: 'template', sender_id: null })] // e.g. a location request
+      await dispatchInboundToAiReply(ARGS)
+      expect(h.engineSendText).toHaveBeenCalledTimes(1)
+      h.engineSendText.mockClear()
+      h.state.messageRows = [row({ content_type: 'template', sender_id: 'user-3' })]
+      await dispatchInboundToAiReply(ARGS)
       expect(h.engineSendText).not.toHaveBeenCalled()
     })
 

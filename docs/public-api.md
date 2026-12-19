@@ -151,6 +151,9 @@ to `true` when a person wrote the message, for example a sales rep
 replying from your own app. The AI bot then treats the chat as taken
 over by the team and stops answering it until someone clicks Resume AI.
 Leave it out for automatic messages (booking confirmations, reminders).
+Without it, a template leaves the bot answering as usual, and the bot reads the
+template's text so it knows what the customer is replying to. Plain text keeps
+the bot quiet on that chat for 24 hours, as the sending system's own exchange.
 
 Response (201):
 

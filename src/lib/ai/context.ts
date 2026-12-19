@@ -14,7 +14,11 @@ interface DbMessage {
  * Fetch the last N text messages of a conversation and map them to the
  * provider-neutral chat shape. Customer messages become `user`; agent
  * and bot messages become `assistant`. Other non-text messages (media,
- * templates, interactive) are excluded — they carry no text to model.
+ * interactive) are excluded — they carry no text to model.
+ *
+ * A template counts, with its filled-in text: the customer is often
+ * answering it ("my house is the blue one" after a location request),
+ * and without it the bot takes that for a new, unclear request.
  *
  * One interactive message does count: the bot's own line that went out
  * with a form's button. Without it the bot can't see that it
@@ -39,7 +43,7 @@ export async function buildConversationContext(
     .from('messages')
     .select('sender_type, content_type, content_text, ai_generated')
     .eq('conversation_id', conversationId)
-    .in('content_type', ['text', 'audio', 'interactive'])
+    .in('content_type', ['text', 'audio', 'interactive', 'template'])
     .not('content_text', 'is', null)
     .order('created_at', { ascending: false })
     .limit(limit)
@@ -54,6 +58,7 @@ export async function buildConversationContext(
     .filter(
       (m) =>
         m.content_type === 'text' ||
+        m.content_type === 'template' ||
         (m.content_type === 'audio' && m.sender_type === 'customer') ||
         isBotForm(m),
     )
