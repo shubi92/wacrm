@@ -7,6 +7,9 @@ import { submitForm } from '@/lib/whatsapp/forms/submit'
 // the chat. Public: no sign-in, the token in the address is the only
 // key. The body is checked field by field in `submitForm`.
 
+/** The hand-off after a form can wait for webhook retries (about 19 s). */
+export const maxDuration = 60
+
 /** The whole form is a few hundred bytes of ids and numbers plus three
  *  short texts; this leaves room for long Arabic notes. */
 const MAX_BODY_BYTES = 16 * 1024

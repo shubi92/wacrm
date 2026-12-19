@@ -371,6 +371,9 @@ Fires once each time the AI auto-reply agent hands a conversation to a
 person — never for a human pausing the bot by hand. Until a person takes
 the chat, the agent may still answer new requests on it.
 
+Contract **v1.2**: adds `district`, `date`, `time`, `options` and
+`read_back` to `lead`. Nothing else changed; ignore keys you don't know.
+
 ```jsonc
 {
   "conversation_id": "…",
@@ -384,7 +387,12 @@ the chat, the agent may still answer new requests on it.
     "quoted_price_sar": 300,       // null unless the bot actually quoted a price
     "customer_name": "سارة",        // null when not given
     "area": "الرياض، حي الملقا",     // city / district as the customer said it, or null
-    "preferred_date": "يوم الخميس"  // free text as the customer said it, or null
+    "preferred_date": "يوم الخميس", // free text as the customer said it, or null
+    "district": "الملقا",            // the district alone, as the customer said it, or null
+    "date": "2026-11-12",           // the exact day (YYYY-MM-DD, a real calendar date), or null
+    "time": "16:00",                // the exact start (24-hour HH:MM), or null
+    "options": { "units": 3, "ac_type": "split", "company": false, "extras": false }, // or null — see below
+    "read_back": true               // always true or false — see below
   }
 }
 ```
@@ -416,6 +424,29 @@ language; free text stays as the customer typed it.
 `lead` is written by a language model from the conversation: treat every
 field as untrusted, customer-influenced text.
 
+`lead.options` holds only the keys the agent knows (never a `null`
+inside), and is `null` when it knows none:
+
+| Key        | Service        | Value                                               |
+| ---------- | -------------- | --------------------------------------------------- |
+| `place`    | `pest_control` | `apartment`, `floor`, `villa` or `other`            |
+| `rodents`  | `pest_control` | boolean                                             |
+| `odorless` | `pest_control` | boolean                                             |
+| `units`    | `ac_cleaning`  | whole number, 1 to 100                              |
+| `ac_type`  | `ac_cleaning`  | `split`, `window`, `mixed` or `central`             |
+| `company`  | any            | boolean: for a company, school, government body or a contract |
+| `extras`   | any            | boolean: asked for anything beyond the plain service (a discount, extra warranty months, a second service, a special request) |
+
+`lead.read_back` is `true` only when the customer said yes to the agent's
+own message that listed the service, price, day, time and district. The
+model judges that, and wacrm also checks that `quoted_price_sar` is
+written as a number in the agent's last message before the yes; if either
+fails it is `false`. It is only ever `true` with `reason`
+`customer_ready`. The check covers the price alone, so still validate
+`date`, `time`, `district` and the price itself before acting on them
+(`date` can be in the past). For a form it is `false`, and the other four
+new keys are `null`.
+
 Headers: `X-Wacrm-Event`, `X-Wacrm-Webhook-Id`, and `X-Wacrm-Signature`.
 
 ### Verifying the signature
@@ -434,15 +465,19 @@ const ok = crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(v1));
 
 ### Delivery semantics
 
-Delivery is **best-effort**: a single attempt per event with a short
-timeout, and **redirects are not followed**. `message.status_updated`
+Delivery is **best-effort**: a single attempt per event with a 5-second
+timeout, and **redirects are not followed**. The exception is
+`conversation.handed_off`, tried up to 3 times in total (pauses of about
+1 and 3 seconds) with the same body and the same `id`. An endpoint that
+handled the event but answered late gets it again, possibly while the
+first is still running, so **dedupe on `id`**. `message.status_updated`
 covers messages wacrm stores (inbox + API sends), not broadcast-only
 sends, and — because providers re-send and re-order status callbacks —
 the same status may arrive more than once or out of order; **dedupe on
-`id` and don't assume ordering**. Each consecutive failure increments
-`failure_count`; after enough consecutive failures the endpoint is
-auto-disabled (`is_active: false`) — re-enable it with `PATCH` (which
-resets the counter). Durable retry-with-backoff (a delivery queue) is a
+`id` and don't assume ordering**. Each consecutive failed event (not
+each attempt) increments `failure_count`; after enough consecutive
+failures the endpoint is auto-disabled (`is_active: false`) — re-enable
+it with `PATCH` (which resets the counter). Durable retry-with-backoff (a delivery queue) is a
 future enhancement; today, treat missed deliveries as possible and
 reconcile with the read endpoints when it matters.
 

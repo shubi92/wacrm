@@ -8,14 +8,18 @@
 // delivery must not affect the 200 OK returned to Meta.
 //
 // Delivery semantics (documented in docs/public-api.md):
-//   - At-most-once per event, single attempt with a short timeout.
-//   - Each consecutive failure bumps `failure_count`; once it crosses
+//   - Single attempt with a short timeout, except for the events in
+//     RETRY_PAUSES_MS: those are tried again, same payload and id, so
+//     a receiver that was only slow may see the event more than once.
+//   - Each consecutive failed event (not attempt) bumps
+//     `failure_count`; once it crosses
 //     MAX_CONSECUTIVE_FAILURES the endpoint is auto-disabled
 //     (`is_active = false`) so a dead sink stops being hit. A success
 //     resets the counter and stamps `last_delivery_at`.
 //   - Durable retry-with-backoff would need a queue/worker (a
-//     follow-up); in-process retries inside `after()` would burn the
-//     route's duration budget without a real durability guarantee.
+//     follow-up); in-process retries inside `after()` burn the route's
+//     duration budget without a real durability guarantee, so only an
+//     event that is costly to lose gets a few.
 // ============================================================
 
 import { randomUUID } from 'node:crypto';
@@ -32,6 +36,16 @@ export const DELIVERY_TIMEOUT_MS = 5000;
 
 /** Auto-disable an endpoint after this many consecutive failures. */
 export const MAX_CONSECUTIVE_FAILURES = 15;
+
+/**
+ * Events tried again after a failure, and the pause before each further
+ * attempt. A lost hand-off is a lost customer. Worst case 3 timeouts plus
+ * the pauses: 19 s, inside the 60 s `maxDuration` of the routes that
+ * fire it.
+ */
+const RETRY_PAUSES_MS: Partial<Record<WebhookEvent, number[]>> = {
+  'conversation.handed_off': [1000, 3000],
+};
 
 interface EndpointRow {
   id: string;
@@ -90,15 +104,6 @@ async function deliverOne(
   payload: string,
   tsSeconds: number
 ): Promise<void> {
-  // SSRF guard: refuse to POST to a host that resolves to a private /
-  // loopback / link-local address. Counts as a failure so a
-  // misconfigured internal URL surfaces and eventually auto-disables.
-  if (!(await isDeliverableUrl(row.url))) {
-    console.warn('[webhooks] refusing non-public delivery target for', row.id);
-    await recordFailure(db, row);
-    return;
-  }
-
   let secret: string;
   try {
     secret = decrypt(row.secret);
@@ -110,36 +115,61 @@ async function deliverOne(
     return;
   }
 
-  try {
-    const res = await fetch(row.url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Wacrm-Event': event,
-        'X-Wacrm-Webhook-Id': row.id,
-        'X-Wacrm-Signature': buildSignatureHeader(payload, secret, tsSeconds),
-      },
-      body: payload,
-      // Do NOT follow redirects — a public URL could 3xx-bounce to an
-      // internal address, bypassing the SSRF check above. A 3xx is a
-      // misconfiguration; treat it as a failure.
-      redirect: 'manual',
-      signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
-    });
-    if (!res.ok) throw new Error(`endpoint responded ${res.status}`);
-
-    // Success: clear the failure streak.
-    await db
-      .from('webhook_endpoints')
-      .update({ failure_count: 0, last_delivery_at: new Date().toISOString() })
-      .eq('id', row.id);
-  } catch (err) {
-    console.warn(
-      `[webhooks] delivery to ${row.id} failed:`,
-      err instanceof Error ? err.message : err
-    );
-    await recordFailure(db, row);
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Wacrm-Event': event,
+    'X-Wacrm-Webhook-Id': row.id,
+    'X-Wacrm-Signature': buildSignatureHeader(payload, secret, tsSeconds),
+  };
+  const pauses = RETRY_PAUSES_MS[event] ?? [];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await post(row.url, headers, payload);
+      break;
+    } catch (err) {
+      console.warn(
+        `[webhooks] delivery to ${row.id} failed (attempt ${attempt + 1} of ${pauses.length + 1}):`,
+        err instanceof Error ? err.message : err
+      );
+      if (attempt >= pauses.length) {
+        await recordFailure(db, row);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, pauses[attempt]));
+    }
   }
+
+  // Success: clear the failure streak.
+  await db
+    .from('webhook_endpoints')
+    .update({ failure_count: 0, last_delivery_at: new Date().toISOString() })
+    .eq('id', row.id);
+}
+
+/** One attempt. Throws unless the endpoint answered 2xx. */
+async function post(
+  url: string,
+  headers: Record<string, string>,
+  body: string
+): Promise<void> {
+  // SSRF guard, before every attempt: refuse to POST to a host that
+  // resolves to a private / loopback / link-local address. Counts as a
+  // failure so a misconfigured internal URL surfaces and eventually
+  // auto-disables. (A failed DNS lookup lands here too.)
+  if (!(await isDeliverableUrl(url))) {
+    throw new Error('refusing non-public or unresolvable delivery target');
+  }
+  const res = await fetch(url, {
+    method: 'POST',
+    headers,
+    body,
+    // Do NOT follow redirects — a public URL could 3xx-bounce to an
+    // internal address, bypassing the SSRF check above. A 3xx is a
+    // misconfiguration; treat it as a failure.
+    redirect: 'manual',
+    signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(`endpoint responded ${res.status}`);
 }
 
 async function recordFailure(db: SupabaseClient, row: EndpointRow): Promise<void> {

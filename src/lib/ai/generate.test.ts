@@ -416,6 +416,27 @@ describe('generateReply — OpenAI', () => {
     expect(opts.headers.Authorization).toBe('Bearer sk-test')
   })
 
+  it.each([
+    ['names the price', 'الخميس ٤ العصر، النرجس، بسعر ٣٠٠ ريال. نعتمد؟', true],
+    ['does not, though an earlier one did', 'الخميس ٤ العصر، النرجس. نعتمد؟', false],
+  ])('read_back is checked against the bot\'s last message: it %s', async (_label, last, expected) => {
+    const answer =
+      '<reply>وصلنا طلبك وبنأكده لك قريب. [[HANDOFF]]</reply><lead>{"ready":true,"service":"pest_control","quoted_price_sar":300,"read_back":true}</lead>'
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okResponse({ choices: [{ message: { content: answer } }] })))
+    const res = await generateReply({
+      config: config({ provider: 'openai' }),
+      systemPrompt: 'sys',
+      messages: [
+        { role: 'user', content: 'كم رش الشقة؟' },
+        { role: 'assistant', content: 'السعر 300 ريال' },
+        { role: 'user', content: 'طيب الخميس' },
+        { role: 'assistant', content: last },
+        { role: 'user', content: 'نعم 300' },
+      ],
+    })
+    expect(res).toMatchObject({ ready: true, lead: { read_back: expected } })
+  })
+
   it('maps a 401 to an invalid_key AiError', async () => {
     vi.stubGlobal(
       'fetch',

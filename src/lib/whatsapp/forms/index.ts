@@ -65,6 +65,12 @@ export const BOT_FORMS: Record<string, BotForm> = {
           customer_name: a.name,
           area: a.area,
           preferred_date: a.date,
+          // Booked by a person: the form has no price and no read-back.
+          district: null,
+          date: null,
+          time: null,
+          options: null,
+          read_back: false,
         },
       }
     },
