@@ -10,6 +10,7 @@ import { validateAiCredentials } from '@/lib/ai/validate'
 import { embedTexts } from '@/lib/ai/embeddings'
 import { AiError, type AiProvider } from '@/lib/ai/types'
 import { parseTestNumbers } from '@/lib/ai/test-numbers'
+import { parseNightHours } from '@/lib/ai/night-hours'
 import { clampMaxAutoReplies } from '@/lib/ai/defaults'
 import { validateGeminiKey } from '@/lib/ai/providers/gemini'
 import { validateElevenLabsVoice } from '@/lib/ai/providers/elevenlabs'
@@ -32,6 +33,10 @@ const MIGRATION_042_MISSING =
  *  the REST layer PGRST204 on a write. */
 const isSpeedColumnMissing = (err: { code?: string; message?: string }) =>
   (err.code === '42703' || err.code === 'PGRST204') && /voice_reply_speed/.test(err.message ?? '')
+const MIGRATION_044_MISSING =
+  'Night hours need database migration 044 (ai_configs night_reply_from / night_reply_to). Nothing was saved.'
+const isNightColumnMissing = (err: { code?: string; message?: string }) =>
+  (err.code === '42703' || err.code === 'PGRST204') && /night_reply/.test(err.message ?? '')
 /** Postgres check_violation. Before migration 040 the database still
  *  refuses a reply limit above the old ceiling of 20. */
 const isOldReplyLimit = (err: { code?: string }, maxPer: number) =>
@@ -92,6 +97,18 @@ export async function GET() {
       ? null
       : ((tn?.auto_reply_test_numbers as string[] | null) ?? [])
 
+    // And the night hours (migration 044): `night_available: false` hides them.
+    const { data: nh, error: nhErr } = await supabase
+      .from('ai_configs')
+      .select('night_reply_from, night_reply_to')
+      .eq('account_id', accountId)
+      .maybeSingle()
+    const night = {
+      night_available: !nhErr,
+      night_reply_from: (nh?.night_reply_from as string | null) ?? null,
+      night_reply_to: (nh?.night_reply_to as string | null) ?? null,
+    }
+
     // Same idea for voice notes (migration 039): read alone, and
     // `voice_available: false` hides the card when the columns are missing.
     // The two keys are read only to derive the has_* flags.
@@ -124,6 +141,7 @@ export async function GET() {
       return NextResponse.json({
         configured: false,
         auto_reply_test_numbers: testNumbers,
+        ...night,
         ...voice,
         ...speed,
       })
@@ -137,6 +155,7 @@ export async function GET() {
       has_embeddings_key: !!embeddings_api_key,
       ...safe,
       auto_reply_test_numbers: testNumbers,
+      ...night,
       ...voice,
       ...speed,
     })
@@ -190,6 +209,41 @@ export async function POST(request: Request) {
         )
       }
       testNumbers = parsed.numbers
+    }
+
+    // Night hours (migration 044): both or neither. Left as they are when
+    // absent, so a script edit through this endpoint never clears them.
+    const nightProvided = 'night_reply_from' in body || 'night_reply_to' in body
+    const nightHours = nightProvided
+      ? parseNightHours(body.night_reply_from, body.night_reply_to)
+      : null
+    if (nightHours === undefined) {
+      return bad(
+        'Night hours need a start and an end that differ, like 00:00 and 07:30. Nothing was saved.',
+      )
+    }
+
+    // With night hours an empty test list means "nobody by day"; without
+    // them it means "everyone". So clearing the hours must not, by itself,
+    // turn a night bot into one that answers all customers all day.
+    if (nightProvided && nightHours === null && autoReplyEnabled) {
+      const { data: stored, error: storedErr } = await supabase
+        .from('ai_configs')
+        .select('night_reply_from, auto_reply_test_numbers')
+        .eq('account_id', accountId)
+        .maybeSingle()
+      if (storedErr && storedErr.code !== '42703') {
+        console.error('[ai/config POST] night hours read error:', storedErr)
+        return NextResponse.json({ error: 'Failed to save AI configuration' }, { status: 500 })
+      }
+      const list = testNumbersProvided
+        ? testNumbers
+        : ((stored?.auto_reply_test_numbers as string[] | null) ?? [])
+      if (stored?.night_reply_from && list.length === 0) {
+        return bad(
+          'Without night hours and without test numbers the bot would answer every customer, day and night. Add a test number or switch auto-reply off first. Nothing was saved.',
+        )
+      }
     }
 
     const maxPer = clampMaxAutoReplies(body.auto_reply_max_per_conversation)
@@ -461,6 +515,10 @@ export async function POST(request: Request) {
     // it to test numbers land together or not at all — never an enabled,
     // unrestricted bot in between.
     if (testNumbersProvided) shared.auto_reply_test_numbers = testNumbers
+    if (nightProvided) {
+      shared.night_reply_from = nightHours?.from ?? null
+      shared.night_reply_to = nightHours?.to ?? null
+    }
     if (rawEmbeddingsKey) {
       shared.embeddings_api_key = encrypt(rawEmbeddingsKey)
     } else if (clearEmbeddingsKey) {
@@ -478,6 +536,7 @@ export async function POST(request: Request) {
       if (upErr) {
         console.error('[ai/config POST] update error:', upErr)
         if (speedProvided && isSpeedColumnMissing(upErr)) return bad(MIGRATION_042_MISSING)
+        if (nightProvided && isNightColumnMissing(upErr)) return bad(MIGRATION_044_MISSING)
         if (testNumbersProvided && upErr.code === '42703') return bad(MIGRATION_038_MISSING)
         if (voiceProvided && upErr.code === '42703') return bad(MIGRATION_039_MISSING)
         if (isOldReplyLimit(upErr, maxPer)) return bad(MIGRATION_040_MISSING)
@@ -496,6 +555,7 @@ export async function POST(request: Request) {
       if (insErr) {
         console.error('[ai/config POST] insert error:', insErr)
         if (speedProvided && isSpeedColumnMissing(insErr)) return bad(MIGRATION_042_MISSING)
+        if (nightProvided && isNightColumnMissing(insErr)) return bad(MIGRATION_044_MISSING)
         if (testNumbersProvided && insErr.code === '42703') return bad(MIGRATION_038_MISSING)
         if (voiceProvided && insErr.code === '42703') return bad(MIGRATION_039_MISSING)
         if (isOldReplyLimit(insErr, maxPer)) return bad(MIGRATION_040_MISSING)

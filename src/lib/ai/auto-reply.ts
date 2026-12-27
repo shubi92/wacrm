@@ -29,7 +29,7 @@ import {
 } from '@/lib/whatsapp/forms'
 import { createFormLink } from '@/lib/whatsapp/forms/links'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
-import { isTestNumberAllowed } from './test-numbers'
+import { botAnswersContact, nightNow, parseNightHours, type Night, type NightHours } from './night-hours'
 import {
   sendVoiceReply,
   transcribeInboundVoiceNote,
@@ -100,6 +100,7 @@ interface DispatchArgs {
  * Eligibility gates (any → silent no-op):
  *   - AI off / auto-reply disabled for the account
  *   - the account set test numbers and this contact isn't one of them
+ *     (inside the account's night hours the bot answers everyone)
  *   - a human agent is assigned (they own the thread)
  *   - auto-reply was disabled for this conversation by a person
  *   - the bot handed the chat off and a person has since taken it (see
@@ -155,7 +156,7 @@ export async function dispatchInboundToAiReply(
     const config = await loadAiConfig(db, accountId)
     if (!config || !config.autoReplyEnabled) return
 
-    if (!(await contactPassesTestNumbers(db, accountId, contactId))) return
+    if (!(await botMayAnswer(db, accountId, contactId))) return
 
     // Deterministic, user-configured responders win over the LLM — the
     // caller already excludes messages a Flow consumed. Message-level
@@ -174,11 +175,20 @@ export async function dispatchInboundToAiReply(
       .limit(1)
     if (autoResponders && autoResponders.length > 0) return
 
+    // The office is closed: the model and the fixed lines promise the
+    // morning instead of "shortly". (Readable: `botMayAnswer` just read it.)
+    const night = nightNow((await loadNightHours(db, accountId)) ?? null)
+
     const readConv = () =>
       db.from('conversations').select(CONV_COLUMNS).eq('id', conversationId).maybeSingle()
     let { data: conv, error: convErr } = await readConv()
     if (convErr || !conv) return
-    if (!conv.assigned_agent_id && (await startOverIfQuiet(db, conversationId, conv))) {
+    // At night the bot's own handoff starts over too: nobody else is there.
+    const nightReturn = !!night && handedOffByBot(conv, config)
+    if (
+      (!conv.assigned_agent_id || nightReturn) &&
+      (await startOverIfQuiet(db, conversationId, conv, nightReturn))
+    ) {
       // Re-read rather than assume: another inbound, or a person, may
       // have changed the thread in the same instant.
       ;({ data: conv, error: convErr } = await readConv())
@@ -197,7 +207,7 @@ export async function dispatchInboundToAiReply(
     // the bot gives no answer of its own, the fixed line goes instead.
     const c = conv
     const waitOrQuiet = async () => {
-      if (afterHandoff) await sendWaitingReply(db, { ...args, conv: c, config })
+      if (afterHandoff) await sendWaitingReply(db, { ...args, conv: c, config, night })
     }
     // Out of replies after a handoff (the cap's own handoff included):
     // nothing new to say, so no model call.
@@ -225,7 +235,7 @@ export async function dispatchInboundToAiReply(
     // claim; that read can only lag a concurrent inbound, never run ahead.)
 
     if (args.media) {
-      return await acknowledgeMedia(db, { ...args, ...handoffBase, media: args.media, afterHandoff, atCap })
+      return await acknowledgeMedia(db, { ...args, ...handoffBase, media: args.media, afterHandoff, atCap, night })
     }
 
     // Voice note: listen first. Deliberately AFTER every gate above, so a
@@ -287,6 +297,7 @@ export async function dispatchInboundToAiReply(
       knowledge,
       resumed: !!conv.ai_resumed_at,
       handedOff: afterHandoff ? (conv.ai_handoff_summary ?? undefined) : undefined,
+      night,
     })
 
     const { text, handoff, lead, ready, waiting, form, leadUnreadable, usage, tagged, raw, retried } = await generateReply({
@@ -382,12 +393,12 @@ export async function dispatchInboundToAiReply(
       // skipped if a human replied while the model was generating —
       // they're already talking to the customer.
       const goodbye =
-        text && tagged && handoff ? text : handoffFallbackMessage(latestUserMessage(messages))
+        text && tagged && handoff ? text : handoffFallbackMessage(latestUserMessage(messages), !!night)
       try {
         if (
           won &&
           !(await othersActiveOnThread(db, conversationId, conv.ai_resumed_at)) &&
-          (await contactPassesTestNumbers(db, accountId, contactId))
+          (await botMayAnswer(db, accountId, contactId))
         ) {
           await engineSendText({
             accountId,
@@ -443,13 +454,13 @@ export async function dispatchInboundToAiReply(
     // ponytail: narrows the window to milliseconds, doesn't close it;
     // a strict guarantee needs a per-conversation send lock/outbox.
     if (!(await stillOursToAnswer(db, conversationId, conv))) return
-    if (!(await contactPassesTestNumbers(db, accountId, contactId))) return
+    if (!(await botMayAnswer(db, accountId, contactId))) return
 
     // The model asked for a form: its reply is the line above the
     // form's button. Nothing is read aloud — the button is the point.
     // Only for an account whose own instructions name a form.
     if (form && mentionsForms(config.systemPrompt)) {
-      await sendFormOrHandOff(db, { ...handoffBase, configOwnerUserId, form, text })
+      await sendFormOrHandOff(db, { ...handoffBase, configOwnerUserId, form, text, night })
       return
     }
 
@@ -503,7 +514,7 @@ export async function dispatchFormSubmissionToAiReply(
 
     const config = await loadAiConfig(db, accountId)
     if (!config || !config.autoReplyEnabled) return
-    if (!(await contactPassesTestNumbers(db, accountId, contactId))) return
+    if (!(await botMayAnswer(db, accountId, contactId))) return
 
     const { data: conv, error } = await db
       .from('conversations')
@@ -535,7 +546,10 @@ export async function dispatchFormSubmissionToAiReply(
           userId: configOwnerUserId,
           conversationId,
           contactId,
-          text: submission.thankYou,
+          // The form's thank-you says "shortly": at night, the morning.
+          text: nightNow((await loadNightHours(db, accountId)) ?? null)
+            ? submission.thankYou.replace('قريباً', 'الصبح').replace('shortly', 'in the morning')
+            : submission.thankYou,
           aiGenerated: true,
         })
       }
@@ -571,6 +585,7 @@ async function acknowledgeMedia(
     config: AiConfig
     afterHandoff: boolean
     atCap: boolean
+    night: Night | null
   },
 ): Promise<void> {
   const { accountId, conversationId, contactId, conv, config, media, atCap } = args
@@ -592,7 +607,7 @@ async function acknowledgeMedia(
       userId: args.configOwnerUserId,
       conversationId,
       contactId,
-      text: atCap ? handoffFallbackMessage(lastText) : mediaMessage(media.kind, lastText),
+      text: atCap ? handoffFallbackMessage(lastText, !!args.night) : mediaMessage(media.kind, lastText),
       aiGenerated: true,
     })
   } finally {
@@ -713,7 +728,7 @@ async function readHandoff(
  */
 async function sendWaitingReply(
   db: ReturnType<typeof supabaseAdmin>,
-  args: DispatchArgs & { conv: ConvRow; config: AiConfig },
+  args: DispatchArgs & { conv: ConvRow; config: AiConfig; night: Night | null },
 ): Promise<void> {
   const { conv, config, accountId, conversationId, contactId } = args
   if (!handedOffByBot(conv, config)) return
@@ -736,7 +751,7 @@ async function sendWaitingReply(
     userId: args.configOwnerUserId,
     conversationId,
     contactId,
-    text: waitingMessage(latestUserMessage(messages)),
+    text: waitingMessage(latestUserMessage(messages), !!args.night),
     aiGenerated: true,
   })
 }
@@ -752,6 +767,7 @@ async function sendFormOrHandOff(
     configOwnerUserId: string
     form: string
     text: string
+    night: Night | null
   },
 ): Promise<void> {
   const { accountId, conversationId, contactId, configOwnerUserId: userId, form } = args
@@ -787,7 +803,7 @@ async function sendFormOrHandOff(
           userId,
           conversationId,
           contactId,
-          text: handoffFallbackMessage(args.text),
+          text: handoffFallbackMessage(args.text, !!args.night),
           aiGenerated: true,
         })
       }
@@ -916,7 +932,10 @@ async function notifyHandoff(
  *
  * Left alone: a thread a human is assigned to (the caller returns
  * before this), and a thread paused for any other reason — by a person,
- * or by a handoff the cap didn't cause. Those stay with the team.
+ * or by a handoff the cap didn't cause. Those stay with the team. Except
+ * at night (`nightReturn`): every night chat ends in a handoff, so a
+ * customer who comes back another night would otherwise meet silence for
+ * good. A pause a person made carries no bot note and is never lifted.
  *
  * Returns true when a start-over was attempted; the caller re-reads the
  * thread. The update is compare-and-swap on `ai_resumed_at`, which it
@@ -930,12 +949,14 @@ async function startOverIfQuiet(
   conv: {
     ai_autoreply_disabled: boolean
     ai_reply_count: number
+    assigned_agent_id: string | null
     ai_resumed_at?: string | null
     ai_handoff_summary?: string | null
   },
+  nightReturn: boolean,
 ): Promise<boolean> {
   const nothingToReset = conv.ai_autoreply_disabled
-    ? !isReplyCapSummary(conv.ai_handoff_summary)
+    ? !nightReturn && !isReplyCapSummary(conv.ai_handoff_summary)
     : !conv.ai_reply_count
   if (nothingToReset) return false
 
@@ -962,10 +983,13 @@ async function startOverIfQuiet(
       ai_reply_count: 0,
       ai_handoff_summary: null,
       ai_resumed_at: new Date(now).toISOString(),
+      ...(conv.assigned_agent_id ? { assigned_agent_id: null } : {}), // the bot's own handoff agent
     })
     .eq('id', conversationId)
     .eq('ai_autoreply_disabled', conv.ai_autoreply_disabled)
-    .is('assigned_agent_id', null)
+  guarded = conv.assigned_agent_id
+    ? guarded.eq('assigned_agent_id', conv.assigned_agent_id)
+    : guarded.is('assigned_agent_id', null)
   guarded = conv.ai_resumed_at
     ? guarded.eq('ai_resumed_at', conv.ai_resumed_at)
     : guarded.is('ai_resumed_at', null)
@@ -1044,14 +1068,16 @@ async function othersActiveOnThread(
 }
 
 /**
- * While an account trials the bot, `ai_configs.auto_reply_test_numbers`
- * limits it to those phones; empty/NULL means everyone. Read separately
- * from `loadAiConfig` so the rest of AI keeps working on a database that
+ * May the bot answer this contact at this moment? Everyone inside the
+ * account's night hours; otherwise only the test numbers
+ * (`ai_configs.auto_reply_test_numbers`: empty/NULL means everyone, or,
+ * on an account with night hours, nobody). Read separately from
+ * `loadAiConfig` so the rest of AI keeps working on a database that
  * hasn't run migration 038 yet — but a failed read fails CLOSED (no
  * reply): an admin who set test numbers must never see the bot answer
  * real customers because a lookup errored.
  */
-async function contactPassesTestNumbers(
+async function botMayAnswer(
   db: ReturnType<typeof supabaseAdmin>,
   accountId: string,
   contactId: string,
@@ -1065,13 +1091,36 @@ async function contactPassesTestNumbers(
     console.error('[ai auto-reply] test-numbers lookup failed (migration 038 applied?):', error)
     return false
   }
-  const testNumbers = (cfg?.auto_reply_test_numbers as string[] | null) ?? []
-  if (testNumbers.length === 0) return true
+  const hours = await loadNightHours(db, accountId)
+  if (hours === undefined) return false
 
   const { data: contact } = await db
     .from('contacts')
     .select('phone')
     .eq('id', contactId)
     .maybeSingle()
-  return isTestNumberAllowed(contact?.phone as string | undefined, testNumbers)
+  return botAnswersContact(
+    contact?.phone as string | undefined,
+    (cfg?.auto_reply_test_numbers as string[] | null) ?? [],
+    hours,
+  )
+}
+
+/** The account's night hours. Null = none set, or a database without
+ *  migration 044; undefined = could not be read, so don't answer. */
+async function loadNightHours(
+  db: ReturnType<typeof supabaseAdmin>,
+  accountId: string,
+): Promise<NightHours | null | undefined> {
+  const { data, error } = await db
+    .from('ai_configs')
+    .select('night_reply_from, night_reply_to')
+    .eq('account_id', accountId)
+    .maybeSingle()
+  if (error?.code === '42703') return null
+  if (error) {
+    console.error('[ai auto-reply] night-hours lookup failed:', error)
+    return undefined
+  }
+  return parseNightHours(data?.night_reply_from, data?.night_reply_to)
 }

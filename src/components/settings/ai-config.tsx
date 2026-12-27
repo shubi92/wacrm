@@ -84,6 +84,10 @@ export function AiConfig() {
   // One phone per line. Empty = the bot replies to everyone. `null` from
   // the API means the database lacks migration 038, so the field is hidden.
   const [testNumbers, setTestNumbers] = useState('');
+  // Hidden (and not sent) until the load says the database can store it.
+  const [nightAvailable, setNightAvailable] = useState(false);
+  const [nightFrom, setNightFrom] = useState('');
+  const [nightTo, setNightTo] = useState('');
   const [testNumbersAvailable, setTestNumbersAvailable] = useState(false);
   // Voice notes. `voice_available: false` from the API means the database
   // lacks migration 039, so the whole card is hidden and nothing is sent.
@@ -113,6 +117,7 @@ export function AiConfig() {
     // (or belongs to a different account) a save must not write them back.
     setTestNumbersAvailable(false);
     setTestNumbers('');
+    setNightAvailable(false);
     // Same for voice notes: hidden (and not sent) until this load says so.
     setVoiceAvailable(false);
     setVoiceSpeedAvailable(false);
@@ -131,6 +136,9 @@ export function AiConfig() {
           ? data.auto_reply_test_numbers.join('\n')
           : '',
       );
+      setNightAvailable(data.night_available === true);
+      setNightFrom(data.night_reply_from ?? '');
+      setNightTo(data.night_reply_to ?? '');
       // Voice settings come back even before the first save, like test numbers.
       setVoiceAvailable(data.voice_available === true);
       setVoiceTranscription(data.voice_transcription_enabled === true);
@@ -206,6 +214,7 @@ export function AiConfig() {
     handoff_agent_id: handoffAgentId || null,
     // Omitted when the database can't store it, so the save still succeeds.
     ...(testNumbersAvailable ? { auto_reply_test_numbers: testNumbers } : {}),
+    ...(nightAvailable ? { night_reply_from: nightFrom, night_reply_to: nightTo } : {}),
     // Voice fields likewise. Keys follow the embeddings-key convention:
     // undefined = leave unchanged; '' typed = null (clear); text = set.
     ...(voiceAvailable
@@ -551,6 +560,36 @@ export function AiConfig() {
                   onChange={(e) => setTestNumbers(e.target.value)}
                   disabled={disabled}
                 />
+              </div>
+            )}
+
+            {nightAvailable && (
+              <div className="space-y-2">
+                <Label htmlFor="ai-night-from">{t('nightHours')}</Label>
+                <p className="text-xs text-muted-foreground">
+                  {t('nightHoursDesc')}
+                </p>
+                <div className="flex items-center gap-2" dir="ltr">
+                  <Input
+                    id="ai-night-from"
+                    type="time"
+                    aria-label={t('nightFrom')}
+                    value={nightFrom}
+                    onChange={(e) => setNightFrom(e.target.value)}
+                    disabled={disabled}
+                    className="w-32"
+                  />
+                  <span aria-hidden>–</span>
+                  <Input
+                    id="ai-night-to"
+                    type="time"
+                    aria-label={t('nightTo')}
+                    value={nightTo}
+                    onChange={(e) => setNightTo(e.target.value)}
+                    disabled={disabled}
+                    className="w-32"
+                  />
+                </div>
               </div>
             )}
 

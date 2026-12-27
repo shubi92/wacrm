@@ -4,6 +4,7 @@ import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit
 import { loadAiConfig } from '@/lib/ai/config'
 import { retrieveKnowledge } from '@/lib/ai/knowledge'
 import { generateReply } from '@/lib/ai/generate'
+import { nightNow, parseNightHours } from '@/lib/ai/night-hours'
 import { buildSystemPrompt } from '@/lib/ai/defaults'
 import { handoffFallbackMessage } from '@/lib/ai/handoff'
 import { latestUserMessage } from '@/lib/ai/query'
@@ -79,10 +80,21 @@ export async function POST(request: Request) {
       config,
       latestUserMessage(messages),
     )
+    // `night: true` in the body shows the night answers at any hour
+    // (midnight to 07:30 when the account set no hours).
+    const { data: nh } = await supabase
+      .from('ai_configs')
+      .select('night_reply_from, night_reply_to')
+      .eq('account_id', accountId)
+      .maybeSingle()
+    const hours = parseNightHours(nh?.night_reply_from, nh?.night_reply_to) ?? null
+    const night =
+      body?.night === true ? { opens: hours?.to ?? '07:30', opensToday: true } : nightNow(hours)
     const systemPrompt = buildSystemPrompt({
       userPrompt: config.systemPrompt,
       mode: 'auto_reply',
       knowledge,
+      night,
     })
 
     const { text, handoff, lead, ready, form, tagged, raw, retried } = await generateReply({ config, systemPrompt, messages })
@@ -92,7 +104,7 @@ export async function POST(request: Request) {
     // never enters the Playground's conversation history either.
     const handsOff = handoff || !text || !tagged
     const wouldSend =
-      tagged && text ? text : handoffFallbackMessage(latestUserMessage(messages))
+      tagged && text ? text : handoffFallbackMessage(latestUserMessage(messages), !!night)
     return NextResponse.json({
       reply: wouldSend,
       handoff: handsOff,
