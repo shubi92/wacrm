@@ -93,7 +93,8 @@ function buildNightRules(night: Night, opening: string, today: string, tomorrow:
     rules.push(
       `Which day. It is past midnight, so a customer who has not slept yet often says "tomorrow" and means ${today}, not ${tomorrow}. ` +
         `When the customer asks for "today", "tonight", "tomorrow" or "in the morning", do not choose for them and do not write a summary yet: first ask one short question that names both days, ${d1} or ${d2}, in their language. ` +
-        'Once they name a weekday, use that day. If they correct the day, their correction is right: change it, and say the new day back.',
+        `Their answer means the nearest day of that name: ${d1} is ${today.split(' ')[1]} and ${d2} is ${tomorrow.split(' ')[1]}, never a week later. Write exactly that date in the <lead> block, and say the day with its date in your reply. ` +
+        'If they correct the day, their correction is right: change it, and say the new day back.',
     )
   }
   return rules.join('\n')

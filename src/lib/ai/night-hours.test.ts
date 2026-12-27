@@ -67,6 +67,7 @@ describe('what the bot says at night', () => {
     const p = prompt('01:20', NIGHT)
     expect(p).toContain('opens at 7:30, this morning (Monday 2026-12-28)')
     expect(p).toContain('names both days, Monday or Tuesday')
+    expect(p).toContain('Monday is 2026-12-28 and Tuesday is 2026-12-29')
     expect(p).toContain('اليوم الصبح بعد الساعة 7:30')
     expect(p.indexOf('Night. The sales office')).toBeGreaterThan(p.indexOf('Al-Waha'))
   })
