@@ -373,3 +373,40 @@ describe('GET /api/ai/config — voice speed', () => {
     expect(text).not.toContain('enc:')
   })
 })
+
+describe('/api/ai/config — night hours', () => {
+  it('saves both times, clears both, and leaves them alone when not sent', async () => {
+    await post({ ...SCRIPT_ONLY, night_reply_from: '00:00', night_reply_to: '07:30' })
+    expect(h.db.updates[0]).toMatchObject({ night_reply_from: '00:00', night_reply_to: '07:30' })
+    await post({ ...SCRIPT_ONLY, night_reply_from: '', night_reply_to: '' })
+    expect(h.db.updates[1]).toMatchObject({ night_reply_from: null, night_reply_to: null })
+    await post(SCRIPT_ONLY)
+    expect(h.db.updates[2]).not.toHaveProperty('night_reply_from')
+  })
+  it.each([['00:00', ''], ['07:30', '07:30'], ['25:00', '07:30']])('refuses %s to %s and saves nothing', async (from, to) => {
+    expect((await post({ ...SCRIPT_ONLY, night_reply_from: from, night_reply_to: to })).status).toBe(400)
+    expect(h.db.updates).toEqual([])
+  })
+  it('names migration 044 when the database lacks it', async () => {
+    h.db.writeError = { code: 'PGRST204', message: "Could not find the 'night_reply_from' column of 'ai_configs' in the schema cache" }
+    const res = await post({ ...SCRIPT_ONLY, night_reply_from: '00:00', night_reply_to: '07:30' })
+    expect((await json(res)).error).toContain('044')
+  })
+  it('gives them back', async () => {
+    h.db.row = { ...SAVED, night_reply_from: '00:00', night_reply_to: '07:30' }
+    expect(await json(await GET())).toMatchObject({ night_available: true, night_reply_from: '00:00', night_reply_to: '07:30' })
+  })
+  it('refuses to clear the hours when that would leave the bot answering everyone', async () => {
+    const off = { ...SCRIPT_ONLY, night_reply_from: '', night_reply_to: '' }
+    h.db.row = { ...SAVED, night_reply_from: '00:00', night_reply_to: '07:30', auto_reply_test_numbers: [] }
+    expect((await post(off)).status).toBe(400)
+    expect((await post({ ...off, auto_reply_test_numbers: '' })).status).toBe(400)
+    expect(h.db.updates).toEqual([])
+    expect((await post({ ...off, auto_reply_test_numbers: '0500000000' })).status).toBe(200)
+    expect((await post({ ...off, auto_reply_enabled: false })).status).toBe(200)
+  })
+  it('an account that never had hours still saves with an empty list', async () => {
+    h.db.row = { ...SAVED, auto_reply_test_numbers: [] }
+    expect((await post({ ...SCRIPT_ONLY, night_reply_from: '', night_reply_to: '' })).status).toBe(200)
+  })
+})

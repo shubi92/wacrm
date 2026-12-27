@@ -28,6 +28,8 @@ const h = vi.hoisted(() => ({
     rpcCalls: [] as { name: string; args: unknown }[],
     testNumbers: null as string[] | null,
     testNumbersError: null as { message: string } | null,
+    night: null as { night_reply_from: string; night_reply_to: string } | null,
+    nightError: null as { message: string; code?: string } | null,
     contactPhone: '966500000000' as string | null,
     contactName: 'Sara' as string | null,
   },
@@ -56,11 +58,14 @@ vi.mock('./admin-client', () => ({
         // .select().eq().maybeSingle() → test numbers / the contact's phone
         const row =
           table === 'ai_configs'
-            ? { auto_reply_test_numbers: h.state.testNumbers }
+            ? { auto_reply_test_numbers: h.state.testNumbers, ...h.state.night }
             : { phone: h.state.contactPhone, name: h.state.contactName }
-        const error = table === 'ai_configs' ? h.state.testNumbersError : null
+        let error = table === 'ai_configs' ? h.state.testNumbersError : null
         const chain = {
-          select: () => chain,
+          select: (columns?: string) => {
+            if (columns?.startsWith('night_reply')) error = h.state.nightError
+            return chain
+          },
           eq: () => chain,
           maybeSingle: () =>
             Promise.resolve(error ? { data: null, error } : { data: row, error: null }),
@@ -245,6 +250,8 @@ beforeEach(() => {
   h.state.rpcCalls = []
   h.state.testNumbers = null
   h.state.testNumbersError = null
+  h.state.night = null
+  h.state.nightError = null
   h.state.contactPhone = '966500000000'
   h.state.contactName = 'Sara'
   h.dispatchWebhookEvent.mockReset()
@@ -2032,5 +2039,114 @@ describe('dispatchInboundToAiReply — a video, photo or document', () => {
     arrange()
     await dispatchInboundToAiReply(media('video'))
     nothing()
+  })
+})
+
+describe('night hours', () => {
+  // Riyadh is UTC+3.
+  const at = (time: string) => vi.setSystemTime(new Date(`2026-12-28T${time}:00+03:00`))
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    h.state.night = { night_reply_from: '00:00', night_reply_to: '07:30' }
+    h.state.testNumbers = ['966511111111'] // not this contact
+  })
+  afterEach(() => void vi.useRealTimers())
+
+  it('answers everyone at night, told that the office is closed', async () => {
+    at('01:20')
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.engineSendText).toHaveBeenCalledTimes(1)
+    expect(h.generateReply.mock.lastCall![0].systemPrompt).toContain('Night. The sales office is closed')
+  })
+
+  it('from the opening on answers only the test numbers, without the night rules', async () => {
+    at('07:30')
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.engineSendText).not.toHaveBeenCalled()
+    h.state.testNumbers = ['966500000000']
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.engineSendText).toHaveBeenCalledTimes(1)
+    expect(h.generateReply.mock.lastCall![0].systemPrompt).not.toContain('Night. The sales office')
+  })
+
+  it('an empty test list by day means nobody, never everyone', async () => {
+    at('12:00')
+    h.state.testNumbers = []
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.engineSendText).not.toHaveBeenCalled()
+  })
+
+  it('a reply still being written at the opening is dropped', async () => {
+    at('07:29')
+    h.generateReply.mockImplementationOnce(async () => {
+      at('07:30')
+      return { text: 'Hello!', handoff: false, tagged: true }
+    })
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.engineSendText).not.toHaveBeenCalled()
+  })
+
+  it('a bare handoff promises the morning', async () => {
+    at('01:20')
+    h.generateReply.mockResolvedValueOnce({ text: '', handoff: true, tagged: true })
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.engineSendText.mock.lastCall![0].text).toContain('in the morning')
+  })
+
+  it('hours that cannot be read: no reply; a database without them: as before', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    at('01:20')
+    h.state.testNumbers = []
+    h.state.nightError = { message: 'timeout' }
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.engineSendText).not.toHaveBeenCalled()
+    h.state.nightError = { code: '42703', message: 'column does not exist' }
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.engineSendText).toHaveBeenCalledTimes(1)
+  })
+
+  const handedOff = (over: Record<string, unknown> = {}) => ({
+    assigned_agent_id: 'handoff-agent',
+    ai_autoreply_disabled: true,
+    ai_reply_count: 2,
+    ai_resumed_at: null,
+    ai_handoff_summary: '\u{1F916} AI agent handed off after 2 replies.',
+    ...over,
+  })
+  const repReplied = (hoursAgo: number) =>
+    sentHoursAgo(hoursAgo, { sender_type: 'agent', ai_generated: false, sender_id: 'rep-1', content_type: 'text', content_text: 'hi' })
+
+  it('a customer the bot handed over before is answered on a later night, even after a rep replied', async () => {
+    at('01:20')
+    h.loadAiConfig.mockResolvedValue(aiConfig({ handoffAgentId: 'handoff-agent' }))
+    h.state.conv = handedOff()
+    h.state.messageRows = [repReplied(300)]
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.state.updatePayloads[0]).toMatchObject({ ai_autoreply_disabled: false, assigned_agent_id: null, ai_handoff_summary: null })
+    expect(h.state.updateFilters).toContainEqual(['assigned_agent_id', 'handoff-agent'])
+  })
+
+  it.each([
+    ['a rep wrote within the last day', handedOff(), 3, '01:20'],
+    ['a person paused the bot', handedOff({ assigned_agent_id: null, ai_handoff_summary: null }), 300, '01:20'],
+    ['someone else has the chat', handedOff({ assigned_agent_id: 'rep-1' }), 300, '01:20'],
+    ['it is daytime', handedOff(), 300, '12:00'],
+  ])('but not when %s', async (_why, conv, hoursAgo, time) => {
+    at(time)
+    h.state.testNumbers = ['966500000000']
+    h.loadAiConfig.mockResolvedValue(aiConfig({ handoffAgentId: 'handoff-agent' }))
+    h.state.conv = conv
+    h.state.messageRows = [repReplied(hoursAgo)]
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.state.updatePayloads).toEqual([])
+    expect(h.engineSendText).not.toHaveBeenCalled()
+  })
+
+  it('a photo at the reply cap at night: the morning too', async () => {
+    at('02:00')
+    h.state.conv = { assigned_agent_id: null, ai_autoreply_disabled: false, ai_reply_count: 3 }
+    h.state.messageRows = [sentHoursAgo(1)]
+    await dispatchInboundToAiReply({ ...ARGS, media: { kind: 'image' } })
+    expect(h.engineSendText.mock.lastCall![0].text).toContain('in the morning')
   })
 })

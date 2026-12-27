@@ -12,11 +12,20 @@ const MAX_QUOTE_LEN = 160
  * ponytail: two fixed lines; move to ai_configs if an account needs its
  * own wording.
  */
-export function handoffFallbackMessage(lastCustomerText: string): string {
+export function handoffFallbackMessage(lastCustomerText: string, night = false): string {
+  if (night) return isEnglish(lastCustomerText) ? NIGHT_HANDOFF_EN : NIGHT_HANDOFF_AR
   return isEnglish(lastCustomerText)
     ? 'Your request has been passed to our team and they will contact you shortly.'
     : 'تم تحويل طلبك إلى فريقنا وسيتواصلون معك قريباً.'
 }
+
+// While the office is closed (`night-hours.ts`): the morning, never "shortly".
+const NIGHT_HANDOFF_AR = 'وصل طلبك 🌿 فريق المبيعات بيتواصل معك الصبح ويعطيك كل التفاصيل.'
+const NIGHT_HANDOFF_EN =
+  'We got your request. Our sales team will contact you in the morning with all the details.'
+const NIGHT_WAITING_AR = 'وصلت رسالتك 🌿 طلبك عند فريق المبيعات، وبيتواصلون معك الصبح.'
+const NIGHT_WAITING_EN =
+  'We got your message. Your request is with our sales team, and they will contact you in the morning.'
 
 const WAITING_AR = 'وصلت رسالتك 🌿 محادثتك الآن عند فريق المبيعات، وبيرد عليك أحد الزملاء في أقرب وقت.'
 const WAITING_EN =
@@ -27,13 +36,14 @@ const WAITING_EN =
  * answered, is told: the chat is with the sales team. Fixed text, never
  * a fresh answer. Same language rule as `handoffFallbackMessage`.
  */
-export function waitingMessage(lastCustomerText: string): string {
+export function waitingMessage(lastCustomerText: string, night = false): string {
+  if (night) return isEnglish(lastCustomerText) ? NIGHT_WAITING_EN : NIGHT_WAITING_AR
   return isEnglish(lastCustomerText) ? WAITING_EN : WAITING_AR
 }
 
 /** True for a message the bot sent with `waitingMessage`. */
 export function isWaitingMessage(text: string | null | undefined): boolean {
-  return text === WAITING_AR || text === WAITING_EN
+  return !!text && [WAITING_AR, WAITING_EN, NIGHT_WAITING_AR, NIGHT_WAITING_EN].includes(text)
 }
 
 /** A video, photo or file the customer sent — the bot can't open it. */

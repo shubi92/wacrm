@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { useTranslations } from "next-intl";
 import { useAuth } from "@/hooks/use-auth";
-import { botAnswersContact } from "@/lib/ai/test-numbers";
+import { botAnswersContact, parseNightHours, type NightHours } from "@/lib/ai/night-hours";
 
 // ------------------------------------------------------------
 // Account AI status is the same for every conversation, so cache it per
@@ -23,6 +23,7 @@ interface AiAccountStatus {
   autoReplyOn: boolean;
   /** `ai_configs.auto_reply_test_numbers`; null = unreadable (bot fails closed). */
   testNumbers: string[] | null;
+  nightHours: NightHours | null;
 }
 const statusCache = new Map<string, AiAccountStatus>();
 
@@ -31,7 +32,7 @@ async function fetchAiAccountStatus(accountId: string): Promise<AiAccountStatus>
   if (cached) return cached;
   try {
     const res = await fetch("/api/ai/config", { cache: "no-store" });
-    if (!res.ok) return { autoReplyOn: false, testNumbers: null }; // don't cache a transient failure
+    if (!res.ok) return { autoReplyOn: false, testNumbers: null, nightHours: null }; // don't cache a transient failure
     const j = await res.json();
     const status = {
       // AI auto-reply is "live" only when configured, the master switch
@@ -40,11 +41,12 @@ async function fetchAiAccountStatus(accountId: string): Promise<AiAccountStatus>
       testNumbers: Array.isArray(j?.auto_reply_test_numbers)
         ? (j.auto_reply_test_numbers as string[])
         : null,
+      nightHours: parseNightHours(j?.night_reply_from, j?.night_reply_to) ?? null,
     };
     statusCache.set(accountId, status);
     return status;
   } catch {
-    return { autoReplyOn: false, testNumbers: null }; // don't cache
+    return { autoReplyOn: false, testNumbers: null, nightHours: null }; // don't cache
   }
 }
 
@@ -146,7 +148,7 @@ export function AiThreadBanner({
 
   // Account has no auto-reply, or the bot is limited to test numbers and
   // this contact isn't one → nothing to show. (Still loading → nothing.)
-  if (!status?.autoReplyOn || !botAnswersContact(contactPhone, status.testNumbers)) {
+  if (!status?.autoReplyOn || !botAnswersContact(contactPhone, status.testNumbers, status.nightHours)) {
     return null;
   }
 
