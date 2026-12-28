@@ -368,7 +368,9 @@ curl -X POST https://your-crm.example.com/api/v1/webhooks \
 ### Delivery payload
 
 Every delivery is a POST with this envelope; `id` is a unique per-
-delivery uuid you can dedupe on, and `data` varies by `event`:
+delivery uuid you can dedupe on, `occurred_at` is when it happened (for
+`message.received`, when the message reached us, even if the bot answered
+first), and `data` varies by `event`:
 
 ```json
 {

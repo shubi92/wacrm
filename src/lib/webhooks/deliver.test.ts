@@ -89,6 +89,22 @@ describe('dispatchWebhookEvent', () => {
     expect(calls.rpcs).toHaveLength(0);
   });
 
+  it('stamps the time it is given, so a message sent on after the bot answered keeps its place', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200 } as Response);
+    vi.stubGlobal('fetch', fetchMock);
+    const arrived = new Date('2026-12-28T21:30:18.250Z');
+
+    await dispatchWebhookEvent(
+      makeDb([{ id: 'a', url: 'https://a.test/hook', secret: 's1' }], emptyCalls()),
+      'acct-1',
+      'message.received',
+      { x: 1 },
+      arrived
+    );
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).occurred_at).toBe(arrived.toISOString());
+  });
+
   it('records an atomic failure (RPC) when the endpoint errors', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500 } as Response));
     const calls = emptyCalls();
