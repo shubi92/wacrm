@@ -220,6 +220,29 @@ and `?contact_id=`. Each conversation embeds its contact + tags.
 Read one conversation. Scope: `conversations:read`. `404` if it belongs
 to another account.
 
+### `POST /api/v1/conversations/{id}/ai-start`
+
+A person starts the AI agent on one conversation. Scope:
+`messages:send`. No body. The agent answers what the customer already
+wrote, and keeps answering that customer for 24 hours, whatever the
+test-number list and night hours say. It ends earlier when it hands the
+chat over, when someone replies, or with `ai-stop`.
+
+The response comes once the reply is out, so allow it up to a minute.
+`200` → `{ "data": { "id", "outcome" } }`, where `outcome` is
+`answered`, `handed_off` (the customer got a line and the chat is with
+the team) or `already_started` (a second press about the same message;
+only one answer goes out). Refusals are `409` and send nothing:
+`bot_off`, `window_closed`, `already_answered`, `nothing_to_answer` (only
+a location, a button tap or a contact), `stopped`, `no_answer`. `404` if
+the conversation belongs to another account.
+
+### `POST /api/v1/conversations/{id}/ai-stop`
+
+Stop the AI agent on one conversation for 24 hours. Scope:
+`messages:send`. No body. A reply it is still writing is not sent. Safe
+to repeat. `200` → `{ "data": { "id", "stopped": true } }`.
+
 ### `GET /api/v1/conversations/{id}/messages`
 
 List a conversation's messages, newest first. Scope: `messages:read`.

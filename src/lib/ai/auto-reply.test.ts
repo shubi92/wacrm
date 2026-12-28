@@ -1510,6 +1510,7 @@ describe('dispatchInboundToAiReply — after a handoff, until a rep takes over',
         ['assigned_agent_id', null],
         ['ai_handoff_summary', NOTE],
         ['ai_resumed_at', null],
+        ['ai_started_at', null],
       ])
       expect(h.dispatchWebhookEvent).toHaveBeenCalledTimes(1)
       expect(sentTexts()).toEqual(['A colleague will call you about the move.'])
