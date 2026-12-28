@@ -66,8 +66,11 @@ const WAITING_MAX = 3
 /** A customer who sends videos, photos or files gets one line per this gap. */
 const MEDIA_GAP_MS = 30 * 60 * 1000
 
-const CONV_COLUMNS =
-  'assigned_agent_id, ai_autoreply_disabled, ai_reply_count, ai_resumed_at, ai_handoff_summary'
+/** How long a person's Start (or Stop) on one chat holds — see `botMayAnswer`. */
+const STARTED_WINDOW_MS = 24 * 60 * 60 * 1000
+
+export const CONV_COLUMNS =
+  'assigned_agent_id, ai_autoreply_disabled, ai_reply_count, ai_resumed_at, ai_handoff_summary, ai_started_at'
 
 interface DispatchArgs {
   /** Tenancy key — drives config, contact, and whatsapp_config lookups. */
@@ -100,7 +103,8 @@ interface DispatchArgs {
  * Eligibility gates (any → silent no-op):
  *   - AI off / auto-reply disabled for the account
  *   - the account set test numbers and this contact isn't one of them
- *     (inside the account's night hours the bot answers everyone)
+ *     (inside the account's night hours the bot answers everyone, and on
+ *     a chat where a person started it, that customer: `startBotOnChat`)
  *   - a human agent is assigned (they own the thread)
  *   - auto-reply was disabled for this conversation by a person
  *   - the bot handed the chat off and a person has since taken it (see
@@ -156,7 +160,7 @@ export async function dispatchInboundToAiReply(
     const config = await loadAiConfig(db, accountId)
     if (!config || !config.autoReplyEnabled) return
 
-    if (!(await botMayAnswer(db, accountId, contactId))) return
+    if (!(await botMayAnswer(db, accountId, contactId, conversationId))) return
 
     // Deterministic, user-configured responders win over the LLM — the
     // caller already excludes messages a Flow consumed. Message-level
@@ -398,7 +402,7 @@ export async function dispatchInboundToAiReply(
         if (
           won &&
           !(await othersActiveOnThread(db, conversationId, conv.ai_resumed_at)) &&
-          (await botMayAnswer(db, accountId, contactId))
+          (await botMayAnswer(db, accountId, contactId, conversationId))
         ) {
           await engineSendText({
             accountId,
@@ -454,7 +458,7 @@ export async function dispatchInboundToAiReply(
     // ponytail: narrows the window to milliseconds, doesn't close it;
     // a strict guarantee needs a per-conversation send lock/outbox.
     if (!(await stillOursToAnswer(db, conversationId, conv))) return
-    if (!(await botMayAnswer(db, accountId, contactId))) return
+    if (!(await botMayAnswer(db, accountId, contactId, conversationId))) return
 
     // The model asked for a form: its reply is the line above the
     // form's button. Nothing is read aloud — the button is the point.
@@ -514,7 +518,7 @@ export async function dispatchFormSubmissionToAiReply(
 
     const config = await loadAiConfig(db, accountId)
     if (!config || !config.autoReplyEnabled) return
-    if (!(await botMayAnswer(db, accountId, contactId))) return
+    if (!(await botMayAnswer(db, accountId, contactId, conversationId))) return
 
     const { data: conv, error } = await db
       .from('conversations')
@@ -634,6 +638,7 @@ type ConvRow = {
   ai_autoreply_disabled: boolean
   ai_resumed_at?: string | null
   ai_handoff_summary?: string | null
+  ai_started_at?: string | null
 }
 
 /**
@@ -651,7 +656,7 @@ type ConvRow = {
  * ponytail: a person assigning the chat to the handoff agent themself
  * looks like the bot's own assignment; that agent's first reply counts.
  */
-async function botStillHolds(
+export async function botStillHolds(
   db: ReturnType<typeof supabaseAdmin>,
   conversationId: string,
   conv: ConvRow,
@@ -825,7 +830,7 @@ async function sendFormOrHandOff(
  * guarded so a stale generation can't win: the thread must still be
  * exactly as it was when we read it — not newly paused (a racing
  * handoff), not newly assigned (someone took it over meanwhile), and not
- * resumed since (a newer "Resume AI"). A chat the bot already handed off
+ * resumed, started or stopped since (a newer "Resume AI"). A chat the bot already handed off
  * (see `botStillHolds`) must also still carry the same note; the new
  * note replaces it.
  *
@@ -869,6 +874,9 @@ async function handOff(
   guarded = conv.ai_resumed_at
     ? guarded.eq('ai_resumed_at', conv.ai_resumed_at)
     : guarded.is('ai_resumed_at', null)
+  guarded = conv.ai_started_at
+    ? guarded.eq('ai_started_at', conv.ai_started_at)
+    : guarded.is('ai_started_at', null)
   const { data: rows, error } = await guarded.select('id')
   // Without this a database failure would look exactly like losing the
   // race: no pause, no event, and nothing to find it by.
@@ -1001,8 +1009,9 @@ async function startOverIfQuiet(
 /**
  * True while the thread is still exactly as this generation found it:
  * not newly paused or assigned (a racing handoff, a person taking over),
- * not resumed since (`ai_resumed_at`), and — on a chat the bot already
- * handed off — with the same note. A read error counts as "not ours".
+ * not resumed since (`ai_resumed_at`), not started or stopped by a person
+ * since (`ai_started_at`), and — on a chat the bot already handed off —
+ * with the same note. A read error counts as "not ours".
  */
 async function stillOursToAnswer(
   db: ReturnType<typeof supabaseAdmin>,
@@ -1011,7 +1020,7 @@ async function stillOursToAnswer(
 ): Promise<boolean> {
   const { data, error } = await db
     .from('conversations')
-    .select('assigned_agent_id, ai_autoreply_disabled, ai_resumed_at, ai_handoff_summary')
+    .select('assigned_agent_id, ai_autoreply_disabled, ai_resumed_at, ai_handoff_summary, ai_started_at')
     .eq('id', conversationId)
     .maybeSingle()
   if (error || !data) return false
@@ -1020,6 +1029,7 @@ async function stillOursToAnswer(
     !!data.ai_autoreply_disabled === !!read.ai_autoreply_disabled &&
     same(data.assigned_agent_id, read.assigned_agent_id) &&
     same(data.ai_resumed_at, read.ai_resumed_at) &&
+    same(data.ai_started_at, read.ai_started_at) &&
     (!read.ai_autoreply_disabled || same(data.ai_handoff_summary, read.ai_handoff_summary))
   )
 }
@@ -1068,7 +1078,9 @@ async function othersActiveOnThread(
 }
 
 /**
- * May the bot answer this contact at this moment? Everyone inside the
+ * May the bot answer this contact at this moment? A person's word about
+ * this one chat comes first, for 24 hours: stopped = no, even at night
+ * or for a test number; started = yes. Otherwise everyone inside the
  * account's night hours; otherwise only the test numbers
  * (`ai_configs.auto_reply_test_numbers`: empty/NULL means everyone, or,
  * on an account with night hours, nobody). Read separately from
@@ -1081,7 +1093,22 @@ async function botMayAnswer(
   db: ReturnType<typeof supabaseAdmin>,
   accountId: string,
   contactId: string,
+  conversationId: string,
 ): Promise<boolean> {
+  const { data: chat, error: chatErr } = await db
+    .from('conversations')
+    .select('ai_started_at, ai_stopped_at')
+    .eq('id', conversationId)
+    .maybeSingle()
+  if (chatErr || !chat) {
+    console.error('[ai auto-reply] started/stopped lookup failed (migration 045 applied?):', chatErr)
+    return false
+  }
+  const recent = (at: string | null | undefined) =>
+    !!at && Date.now() - Date.parse(at) < STARTED_WINDOW_MS
+  if (recent(chat.ai_stopped_at)) return false
+  if (recent(chat.ai_started_at)) return true
+
   const { data: cfg, error } = await db
     .from('ai_configs')
     .select('auto_reply_test_numbers')
