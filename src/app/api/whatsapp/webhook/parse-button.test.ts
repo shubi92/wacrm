@@ -74,3 +74,15 @@ describe('parseMessageContent — template button taps', () => {
     expect(result.interactiveReplyId).toBe('existing_customer')
   })
 })
+
+describe('parseMessageContent — what Meta would not pass on', () => {
+  const text = async (extra: object) =>
+    (await parseMessageContent({ ...base, type: 'unsupported', ...extra }, 'token')).contentText
+
+  it('keeps the type Meta names, else its error code', async () => {
+    const errors = [{ code: 131051, title: 'Message type unknown' }]
+    expect(await text({ errors, unsupported: { type: 'poll_creation' } })).toBe('[Unsupported message type: poll_creation]')
+    expect(await text({ errors })).toBe('[Unsupported message type: 131051]')
+    expect(await text({})).toBe('[Unsupported message type: unsupported]')
+  })
+})

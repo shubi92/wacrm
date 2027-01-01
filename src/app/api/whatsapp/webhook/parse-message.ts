@@ -37,6 +37,12 @@ export interface WhatsAppMessage {
    * visible label, `payload` the value registered with the template.
    */
   button?: { text?: string; payload?: string }
+  /**
+   * Set when type is 'unsupported': Meta held the content back and names at most what it was
+   * ('poll_creation', 'edit', …), beside an error code (131051 unknown type, 131060 unavailable).
+   */
+  unsupported?: { type?: string }
+  errors?: { code?: number; title?: string }[]
   /** Present when the customer swipe-replies to one of our messages. */
   context?: { id: string }
 }
@@ -245,7 +251,8 @@ export async function parseMessageContent(
     default:
       return {
         ...empty,
-        contentText: `[Unsupported message type: ${message.type}]`,
+        // "[Unsupported message type: " is what the CRM recognises: keep the wording.
+        contentText: `[Unsupported message type: ${message.unsupported?.type || message.errors?.[0]?.code || message.type}]`,
       }
   }
 }
