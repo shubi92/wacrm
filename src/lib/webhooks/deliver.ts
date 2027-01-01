@@ -55,13 +55,15 @@ interface EndpointRow {
 
 /**
  * Deliver `event` (+ `data`) to every active endpoint of `accountId`
- * subscribed to it. Never throws.
+ * subscribed to it. Never throws. `occurredAt`: when it happened, for an
+ * event sent some time later (a message goes out after the bot's answer).
  */
 export async function dispatchWebhookEvent(
   db: SupabaseClient,
   accountId: string,
   event: WebhookEvent,
-  data: unknown
+  data: unknown,
+  occurredAt: Date = new Date()
 ): Promise<void> {
   try {
     const { data: rows, error } = await db
@@ -80,7 +82,7 @@ export async function dispatchWebhookEvent(
     const payload = JSON.stringify({
       id: randomUUID(),
       event,
-      occurred_at: new Date().toISOString(),
+      occurred_at: occurredAt.toISOString(),
       account_id: accountId,
       data,
     });

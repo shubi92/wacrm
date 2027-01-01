@@ -684,6 +684,9 @@ async function processMessage(
     console.error('Error inserting message:', msgError)
     return
   }
+  // message.received goes out after the bot has answered; stamped then, the
+  // customer's message sorted below the answer in the CRM.
+  const arrivedAt = new Date()
 
   // Keep our own copy of the customer's file: WhatsApp deletes it about
   // a week after it arrives. Started only now, with the message row
@@ -853,7 +856,7 @@ async function processMessage(
     // Consumers that key their own records on phone number would otherwise
     // have to call back for the contact just to learn who replied.
     from: message.from,
-  })
+  }, arrivedAt)
 
   await mediaKept
 }
